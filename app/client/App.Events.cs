@@ -294,7 +294,7 @@ public sealed partial class App
                 }
                 else
                 {
-                    if (Settings.FinderLook) ShowFinder();
+                    if (UseFinder) ShowFinder();
                     Shell.AskToast(
                         id, sender, what, preview,
                         allowAlways: !untrustedName,

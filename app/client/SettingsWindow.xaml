@@ -245,7 +245,7 @@
 
         <!-- Network and receiving -->
         <StackPanel x:Name="PageNetwork" Visibility="Collapsed">
-          <Border Style="{StaticResource CardPad}">
+          <Border x:Name="WifiModeCard" Style="{StaticResource CardPad}">
             <StackPanel>
               <TextBlock Text="{local:T set.network}" Style="{StaticResource T13S}" Margin="0,0,0,2"/>
               <RadioButton x:Name="ModeConcurrent" Style="{DynamicResource ModeCard}" GroupName="mode"

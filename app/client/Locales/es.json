@@ -121,6 +121,8 @@
   "status.starting": "Iniciando…",
   "status.off": "AirDrop está en pausa",
   "status.noService": "El servicio no está en ejecución",
+  "status.lan": "Red local",
+  "radar.lanHint": "Abre LocalSend en tu teléfono o tableta en la misma red local.",
   "radar.looking": "Buscando dispositivos Apple cercanos…",
   "radar.lookingHint": "Asegúrese de que AirDrop está en marcha y la pantalla está despertada",
   "radar.noBeacon": "Windows no inició la publicidad de Bluetooth. comprobar Bluetooth, o abrir AirDrop en el otro dispositivo.",

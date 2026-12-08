@@ -121,6 +121,8 @@
   "status.starting": "正在準備…",
   "status.off": "AirDrop 已暫停",
   "status.noService": "服務未執行",
+  "status.lan": "區域網路",
+  "radar.lanHint": "請在連上同一個區域網路的手機或平板上開啟 LocalSend。",
   "radar.looking": "正在尋找附近的裝置…",
   "radar.lookingHint": "請確認對方已開啟互傳，並保持螢幕開啟",
   "radar.noBeacon": "Windows 未能啟動藍牙廣播。檢查藍牙是否開啟，或在對方開啟 AirDrop 分享面板。",

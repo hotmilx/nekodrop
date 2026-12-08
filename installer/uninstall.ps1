@@ -33,7 +33,8 @@ $Service = 'NekoDropService'
 $CertSubject = 'CN=nekodrop driver (signed on this PC)'
 $UninstallKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{6C1F2E7A-4B8E-4E57-9C61-5E2B1D0A9F31}_is1'
 
-function Try-Step($what, [scriptblock]$do) {
+function Try-Step($what, [scriptblock]$do, [switch]$AirDropOnly) {
+  if ($AirDropOnly -and $lanOnly) { return }
   $what
   try { & $do 2>&1 | ForEach-Object { "  $_" } | Add-Content $Log -ErrorAction SilentlyContinue }
   catch { $script:failures++; "  FAILED: $what - $($_.Exception.Message)" | Tee-Object -Append $Log }
@@ -239,14 +240,18 @@ if (-not $isAdmin) {
 $Log = Join-Path $env:ProgramData 'nekodrop-uninstall.log'
 "nekodrop uninstall $(Get-Date -Format s), target $Target" | Set-Content $Log -ErrorAction SilentlyContinue
 $failures = 0
+$lanOnly = (Test-NekodropInstall $Target) -and (Test-Path -LiteralPath (Join-Path $Target 'lan-only') -PathType Leaf)
 
-Try-Step 'Giving the Wi-Fi card back' {
+Try-Step -AirDropOnly 'Stop the AirDrop service' {
   if (Get-Service $Service -ErrorAction SilentlyContinue) {
     Stop-Service $Service -Force -ErrorAction SilentlyContinue  # the card is given back below either way
     $deadline = (Get-Date).AddSeconds(20)
     while ((Get-Service $Service).Status -ne 'Stopped' -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 300 }
   }
-  Stop-FromTarget | Out-Null
+}
+Try-Step 'Close nekodrop' { Stop-FromTarget | Out-Null }
+
+Try-Step -AirDropOnly 'Giving the Wi-Fi card back' {
   $svc = Join-Path $Target 'NekoDropService.exe'
   if (Test-Path $svc) { & $svc --give-back }
   else {
@@ -257,14 +262,14 @@ Try-Step 'Giving the Wi-Fi card back' {
   }
 }
 
-Try-Step 'Service' {
+Try-Step -AirDropOnly 'Service' {
   if (Get-Service $Service -ErrorAction SilentlyContinue) {
     sc.exe delete $Service | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "sc.exe delete exited $LASTEXITCODE" }
   }
 }
 
-Try-Step 'Driver package and certificate' {
+Try-Step -AirDropOnly 'Driver package and certificate' {
   # pnputil's /format xml exists only on newer Windows 11 (24H2 and later): on
   # Windows 10 the cast failed and our packages stayed in the driver store. Then
   # the published INFs are read directly (as restore.ps1's Get-DriverStore).
@@ -295,10 +300,12 @@ Try-Step 'Firewall' {
 }
 
 # The TAP-Windows package can also be in use by another program.
-Try-Step 'TAP adapter' { & (Join-Path $PSScriptRoot 'setup-tap.ps1') -Uninstall }
+Try-Step -AirDropOnly 'TAP adapter' { & (Join-Path $PSScriptRoot 'setup-tap.ps1') -Uninstall }
 
 Try-Step 'Files' {
-  Get-AppxPackage -AllUsers -Name nekodrop.shell -ErrorAction SilentlyContinue | Remove-AppxPackage -AllUsers -ErrorAction SilentlyContinue
+  if (-not $lanOnly) {
+    Get-AppxPackage -AllUsers -Name nekodrop.shell -ErrorAction SilentlyContinue | Remove-AppxPackage -AllUsers -ErrorAction SilentlyContinue
+  }
   $errors = @()
   # Inno Setup already ran nekodrop.exe --unregister as the original user;
   # doing it again from an elevated process would touch the wrong HKCU.

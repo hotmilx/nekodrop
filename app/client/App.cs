@@ -72,6 +72,8 @@ public sealed partial class App : Application
 
     string _pipeName = "";
     string[] _startArgs = [];
+    internal static bool LanOnly => Settings.LanOnly;
+    internal bool UseFinder => !LanOnly && Settings.FinderLook;
     public static App Instance => (App)Current;
     public AppModel Model { get; } = new();
     public Settings Settings { get; } = Settings.Load();
@@ -90,7 +92,7 @@ public sealed partial class App : Application
     public XiaomiLyraShareEngine XiaomiLyra { get; } = new();
     /// <summary>Third-party modules from the plugin store (Plugins.cs): loaded once, routed by the host.</summary>
     public PluginHost Plugins { get; } = new();
-    readonly Wake _wake = new();
+    Wake? _wake;
     MainWindow? _window;
     HistoryWindow? _history;
     readonly Dictionary<string, Request> _requests = [];
@@ -131,38 +133,15 @@ public sealed partial class App : Application
         SmoothScroll.Register();
         try { Shell.Register(Settings.StartWithWindows); } catch (Exception) { }
         ApplyTheme();
+        if (LanOnly) Model.Air = "lan";
         CreateTray();
         ApplyHotkey();
         ApplyDragFloat();
-        KeepAppleIdFresh();
-        Service.State += o => Dispatcher.BeginInvoke(() => OnServiceState(o));
-        Service.Connected += up => Dispatcher.BeginInvoke(() =>
-        {
-            if (up) return;
-            Model.Status = L.T("status.noService");
-            Model.ModeChanging = false;
-            Model.ModeNotice = "";
-            _quickModes?.Disconnected();
-            Model.Air = "service_stopped";
-            Model.RadioOn = false;
-            RefreshTrayStatus();
-        });
         Model.Allow = Settings.Discoverable;
         Model.MtaOn = Settings.MtaOn;
         Model.XiaomiOn = Settings.XiaomiShareOn;
         Model.RelayOn = Settings.RelayOn;
-        Service.Connected += up => { if (up) Dispatcher.BeginInvoke(ReportPanelVisibility); };
-        Service.Start();
-        Engine.Event += (source, o) => Dispatcher.BeginInvoke(() =>
-        {
-            if (_quitting) return;
-            if (Engine.IsCurrent(source) && !_restartEngine) OnEngine(o);
-            else if (Engine.IsRetiring(source) && ((string?)o["event"] is "stored" or "lost" ||
-                     (string?)o["event"] == "send" && (string?)o["state"] is "done" or "sent" or "failed" or "declined" or "cancelled"))
-                OnEngine(o);
-        });
-        Engine.Event += (_, o) => { if (!ProgressTooSoon(o)) EngineLog(o.ToJsonString()); };
-        Engine.Log += EngineLog;
+        if (!LanOnly) StartAirDrop();
         Protocols.Event += (name, o) => Dispatcher.BeginInvoke(() => OnEngine(o));
         Protocols.Event += (name, o) =>
         {
@@ -196,18 +175,7 @@ public sealed partial class App : Application
         Model.LocalSendOn = Settings.LocalSendOn;
         EngineLog(Protocols.DescribeReadiness());
         Protocols.Apply(Settings);
-        if (Settings.Discoverable) StartEngine();
-        _wake.AirDropNearby += () => Dispatcher.BeginInvoke(() =>
-        {
-            // effectiveMode (0.1.36+): a card that runs on demand although Concurrent is
-            // chosen (RTL8852CE) was never woken by a nearby iPhone (#32).
-            var mode = (string?)Service.Last?["effectiveMode"] ?? (string?)Service.Last?["mode"];
-            if (mode == "ondemand") Service.Wake(fromBle: true);
-        });
-        _wake.Start();
-        var watchdog = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
-        watchdog.Tick += (_, _) => EngineWatchdog();
-        watchdog.Start();
+        if (!LanOnly && Settings.Discoverable) StartEngine();
         // Peers kept from an earlier browse age out on their own clock (SweepStale).
         var staleSweep = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         staleSweep.Tick += (_, _) => { if (Model.Devices.Any(d => d.Stale)) SweepStale(); };
@@ -308,6 +276,7 @@ public sealed partial class App : Application
         Settings.Discoverable = on;
         Settings.Save();
         Protocols.Apply(Settings);
+        if (LanOnly) return;
         if (on) { StartEngine(); Service.Wake(); }
         else { _airDropActive.Clear(); SyncMtaRadioYield(); _ = UpdateEngine(); }
     }
@@ -465,13 +434,13 @@ public sealed partial class App : Application
         _quitting = true;
         // Keep the user's discoverable/mode preference. The service's pause is
         // persisted until the next ordinary client connection sends client-open.
-        var handback = handBack ? Service.QuitAsync() : Task.FromResult(true);
+        var handback = handBack && !LanOnly ? Service.QuitAsync() : Task.FromResult(true);
         try
         {
             _hotkey?.Dispose();
             _dragWatcher?.Dispose();
             _dragFloat?.Close();
-            _wake.Dispose();
+            _wake?.Dispose();
             System.Net.NetworkInformation.NetworkChange.NetworkAddressChanged -= OnQuickShareNetworkChanged;
             Protocols.Dispose();
             await UpdateEngine();
@@ -542,10 +511,10 @@ public sealed partial class App : Application
             if (DateTime.UtcNow - _lastSend > TimeSpan.FromSeconds(2)) Model.Files.Clear();
             _lastSend = DateTime.UtcNow;
             foreach (var f in files) if (!Model.Files.Contains(f)) Model.Files.Add(f);
-            if (Settings.FinderLook) ShowFinder(); else ShowSendWindow();
+            if (UseFinder) ShowFinder(); else ShowSendWindow();
             ScheduleSendWindowDefaultAutoSend();
         }
-        else if (args.Contains("--send")) { if (Settings.FinderLook) ShowFinder(); else ShowSendWindow(); }
+        else if (args.Contains("--send")) { if (UseFinder) ShowFinder(); else ShowSendWindow(); }
         else if (!(fromStart && args.Contains("--background"))) ShowWindow();
     }
 

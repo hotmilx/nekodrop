@@ -103,6 +103,7 @@ public static class DefaultDevices
     /// <summary>Empty when the target's protocol is enabled; otherwise a concise reason why it cannot be discovered.</summary>
     public static string ProtocolBlockedReason(DefaultTarget target, Settings s) => target.Protocol switch
     {
+        DefaultTarget.AirDrop when App.LanOnly => L.F("def.protoOff", target.Name, DefaultTarget.ProtocolLabel(target.Protocol)),
         DefaultTarget.Mta when !s.MtaOn => L.F("def.protoOff", target.Name, DefaultTarget.ProtocolLabel(target.Protocol)),
         DefaultTarget.LocalSend when !s.LocalSendOn => L.F("def.protoOff", target.Name, DefaultTarget.ProtocolLabel(target.Protocol)),
         DefaultTarget.QuickShare when !s.QuickShareOn => L.F("def.protoOff", target.Name, DefaultTarget.ProtocolLabel(target.Protocol)),

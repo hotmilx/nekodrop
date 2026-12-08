@@ -38,7 +38,7 @@ A small panel that slides up beside the tray (click the tray icon, or press the 
 ## Install
 
 1. Download `nekodrop-<version>-setup.exe` from [Releases](../../../releases) and run it.
-2. The installer:
+2. With a supported Wi-Fi card, the installer does the following.
    - copies the files to `C:\Program Files\nekodrop`;
    - creates a code-signing certificate **on your PC**, signs the small register-proxy driver with it, trusts it, and **deletes the private key**, so nothing else can ever be signed with it;
    - creates the TAP adapter **nekodrop** (TAP-Windows, signed by OpenVPN);
@@ -47,6 +47,12 @@ A small panel that slides up beside the tray (click the tray icon, or press the 
 3. The tray icon (the purple cat) appears. Open it and turn on **Allow receiving**.
 
 On first start nekodrop takes the Wi-Fi card away from the Intel driver and reconnects you to the network Windows was using. The Windows Wi-Fi icon disappears; use nekodrop's **Wi-Fi…** window instead.
+
+### Install for wired sharing
+
+On a PC without a supported Wi-Fi card, a new installation starts in LAN-only mode. You can also select it for a new installation by running Setup with `/LANONLY`. Setup installs the sharing client and local-subnet firewall rules. LAN-only mode skips the AirDrop driver, TAP adapter and service, and is kept on updates.
+
+Connect the PC by Ethernet and join the same local network on the iPhone or iPad. Open [LocalSend](https://localsend.org/) on the Apple device and grant it access to the local network when iOS asks. LocalSend is enabled by default on a fresh LAN-only install. Select the destination in the sending app, then accept the files on the receiving device. The native AirDrop menu requires a direct wireless link.
 
 ### Updates
 

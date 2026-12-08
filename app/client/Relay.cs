@@ -122,6 +122,7 @@ public static class Relay
             if (end.Protocol == RelayEnd.Mta && !s.MtaOn) return L.F("relay.needMta", end.Name);
             if (end.Protocol == RelayEnd.LocalSend && !s.LocalSendOn) return L.F("relay.needLocalSend", end.Name);
             if (end.Protocol == RelayEnd.Xiaomi && !s.XiaomiShareOn) return L.F("def.protoOff", end.Name, RelayEnd.ProtocolLabel(end.Protocol));
+            if (end.Protocol == RelayEnd.AirDrop && App.LanOnly) return L.F("def.protoOff", end.Name, RelayEnd.ProtocolLabel(end.Protocol));
             if (end.Protocol == RelayEnd.AirDrop && !s.Discoverable) return L.F("relay.needAirDrop", end.Name);
         }
         return "";

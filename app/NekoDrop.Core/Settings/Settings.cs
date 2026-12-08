@@ -127,8 +127,8 @@ public sealed class Settings
     public string Accent { get; set; } = "";
     /// <summary>Experimental: enable Mutual Transmission Alliance (Android Share v2 LAN).</summary>
     public bool MtaOn { get; set; }
-    /// <summary>Experimental LocalSend (protocol v2) on the local network; off by default.</summary>
-    public bool LocalSendOn { get; set; }
+    /// <summary>LocalSend (protocol v2) on the local network, enabled by default for LAN-only installs.</summary>
+    public bool LocalSendOn { get; set; } = LanOnly;
     /// <summary>Experimental Google Quick Share on the same IPv4 LAN; off by default.</summary>
     public bool QuickShareOn { get; set; }
     /// <summary>Experimental Huawei Share on the LAN (anDrop's runtime, its own worker).</summary>
@@ -163,6 +163,7 @@ public sealed class Settings
     /// <summary>A version the user chose to skip.</summary>
     public string SkipVersion { get; set; } = "";
 
+    internal static bool LanOnly { get; } = File.Exists(Path.Combine(AppContext.BaseDirectory, "lan-only"));
     static string Folder => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "nekodrop");
     static string FilePath => Path.Combine(Folder, "settings.json");
     static readonly JsonSerializerOptions Options = new() { WriteIndented = true };

@@ -41,8 +41,8 @@ Name: "uk"; MessagesFile: "compiler:Languages\Ukrainian.isl"
 ServiceDisabled=nekodrop was updated. AirDrop is paused because its Windows service is disabled.%n%nTo use it again, set nekodrop AirDrop to Automatic and start it in Windows Services.
 zh.ServiceDisabled=nekodrop 已更新。Windows 服务仍处于禁用状态，AirDrop 暂停使用。%n%n如需恢复，请在 Windows「服务」中把 nekodrop AirDrop 的启动类型改为「自动」并启动。
 zht.ServiceDisabled=nekodrop 已更新。Windows 服務仍處於停用狀態，AirDrop 暫停使用。%n%n如需恢復，請在 Windows「服務」中把 nekodrop AirDrop 的啟動類型改為「自動」並啟動。
-zh.Installing=正在安装驱动、TAP 网卡、防火墙规则和 nekodrop 服务（约需 1 分钟）…
-en.Installing=Installing the driver, TAP adapter, firewall rules and the nekodrop service (about a minute)…
+zh.Installing=正在安装 nekodrop…
+en.Installing=Installing nekodrop…
 zh.Failed=nekodrop 的系统组件没有装好：%n%n%1%n%n完整日志：%2
 en.Failed=nekodrop's system parts did not install:%n%n%1%n%nFull log: %2
 zh.StartNow=启动 nekodrop
@@ -51,38 +51,38 @@ zh.Desktop=创建桌面快捷方式
 en.Desktop=Create a desktop shortcut
 zh.ClashEgress=TUN 模式下自动选择 Clash 出站网卡（需要时启用）
 en.ClashEgress=Follow nekodrop Wi-Fi in Clash clients (optional for TUN)
-zht.Installing=正在安裝驅動程式、TAP 網路介面、防火牆規則及 nekodrop 服務（約需 1 分鐘）…
+zht.Installing=正在安裝 nekodrop…
 zht.Failed=無法安裝 nekodrop 的系統元件：%n%n%1%n%n完整記錄：%2
 zht.StartNow=啟動 nekodrop
 zht.Desktop=建立桌面捷徑
 zht.ClashEgress=TUN 模式下自動選擇 Clash 出站網路介面（需要時啟用）
-fr.Installing=Installation du pilote, de l’adaptateur TAP, des règles du pare-feu et du service nekodrop (environ une minute)…
+fr.Installing=Installation de nekodrop…
 fr.Failed=Impossible d’installer les composants système de nekodrop :%n%n%1%n%nJournal complet : %2
 fr.StartNow=Lancer nekodrop
 fr.Desktop=Créer un raccourci sur le bureau
 fr.ClashEgress=Suivre le Wi-Fi de nekodrop dans Clash (option pour TUN)
-es.Installing=Instalando el controlador, el adaptador TAP, las reglas del firewall y el servicio de nekodrop (aprox. un minuto)…
+es.Installing=Instalando nekodrop…
 es.Failed=No se pudieron instalar los componentes del sistema de nekodrop:%n%n%1%n%nRegistro completo: %2
 es.StartNow=Iniciar nekodrop
 es.Desktop=Crear un acceso directo en el escritorio
 es.ClashEgress=Seguir el Wi-Fi de nekodrop en Clash (opcional para TUN)
-ko.Installing=드라이버, TAP 어댑터, 방화벽 규칙 및 nekodrop 서비스를 설치하는 중입니다(약 1분 소요)…
+ko.Installing=nekodrop 설치 중…
 ko.Failed=nekodrop 시스템 구성 요소를 설치하지 못했습니다.%n%n%1%n%n전체 로그: %2
 ko.StartNow=nekodrop 실행
 ko.Desktop=바탕 화면 바로 가기 만들기
 ko.ClashEgress=Clash에서 nekodrop Wi-Fi 자동 선택 (TUN 사용 시 선택 사항)
-ja.Installing=ドライバー、TAP アダプター、ファイアウォール規則、nekodrop サービスをインストールしています（約 1 分）…
+ja.Installing=nekodrop をインストールしています…
 ja.Failed=nekodrop のシステムコンポーネントをインストールできませんでした。%n%n%1%n%n完全なログ：%2
 ja.StartNow=nekodrop を起動
 ja.Desktop=デスクトップにショートカットを作成
 ja.ClashEgress=Clash で nekodrop の Wi-Fi に追従（TUN 利用時のオプション）
-ru.Installing=Установка драйвера, адаптера TAP, правил брандмауэра и службы nekodrop (около минуты)…
+ru.Installing=Установка nekodrop…
 ru.Failed=Не удалось установить системные компоненты nekodrop:%n%n%1%n%nПолный журнал: %2
 ru.StartNow=Запустить nekodrop
 ru.Desktop=Создать ярлык на рабочем столе
 ru.ClashEgress=Следовать за Wi-Fi nekodrop в клиентах Clash (для режима TUN)
 ru.ServiceDisabled=nekodrop обновлён. AirDrop приостановлен, потому что его служба Windows отключена.%n%nЧтобы снова пользоваться им, выберите для службы nekodrop AirDrop тип запуска «Автоматически» и запустите её в «Службах» Windows.
-uk.Installing=Встановлення драйвера, адаптера TAP, правил брандмауера та служби nekodrop (близько хвилини)…
+uk.Installing=Встановлення nekodrop…
 uk.Failed=Не вдалося встановити системні компоненти nekodrop:%n%n%1%n%nПовний журнал: %2
 uk.StartNow=Запустити nekodrop
 uk.Desktop=Створити ярлик на робочому столі
@@ -171,6 +171,8 @@ var
   Watcher: String;
   WatcherCode: Integer;
   PowerShell: String;
+  InstallArgs: String;
+  LanOnly: Boolean;
   I: Integer;
 begin
   if CurStep <> ssPostInstall then Exit;
@@ -188,11 +190,12 @@ begin
   PowerShell := ExpandConstant('{win}\sysnative\WindowsPowerShell\v1.0\powershell.exe');
   if not FileExists(PowerShell) then
     PowerShell := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
+  InstallArgs := '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{tmp}\nekodrop-stage\install.ps1') +
+    '" -Target "' + ExpandConstant('{app}') + '" -Modules auto';
+  if CommandLineHas('/LANONLY') then
+    InstallArgs := InstallArgs + ' -LanOnly';
   try
-    if not Exec(PowerShell,
-        '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{tmp}\nekodrop-stage\install.ps1') +
-        '" -Target "' + ExpandConstant('{app}') + '" -Modules auto',
-        '', SW_HIDE, ewWaitUntilTerminated, Code) then
+    if not Exec(PowerShell, InstallArgs, '', SW_HIDE, ewWaitUntilTerminated, Code) then
       Code := -1;
   finally
     WizardForm.ProgressGauge.Style := npbstNormal;
@@ -213,12 +216,15 @@ begin
   end
   else
   begin
+    LanOnly := FileExists(ExpandConstant('{app}\lan-only'));
+    if LanOnly then
+      DeleteFile(ExpandConstant('{autoprograms}\nekodrop\nekodrop - restore Windows Wi-Fi.lnk'));
     // Clash TUN switching stays on after an update when the plugin store had it on.
     if ClashModuleOn and FileExists(Watcher) then
       if not ExecAsOriginalUser(Watcher, '--enable', ExpandConstant('{app}'), SW_HIDE, ewNoWait, Code) then
         Log(Format('Could not enable the Clash TUN watcher (error %d).', [Code]));
     // The Wi-Fi recovery script disables the service; keep it that way (#199).
-    if RegQueryDWordValue(HKLM, 'SYSTEM\CurrentControlSet\Services\NekoDropService', 'Start', StartType) and
+    if not LanOnly and RegQueryDWordValue(HKLM, 'SYSTEM\CurrentControlSet\Services\NekoDropService', 'Start', StartType) and
         (StartType = 4) then
     begin
       ServiceDisabled := True;

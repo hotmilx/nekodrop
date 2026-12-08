@@ -121,6 +121,8 @@
   "status.starting": "Запуск…",
   "status.off": "AirDrop призупинено",
   "status.noService": "Службу не запущено",
+  "status.lan": "Локальна мережа",
+  "radar.lanHint": "Відкрийте LocalSend на телефоні чи планшеті, підключеному до тієї самої локальної мережі.",
   "radar.looking": "Пошук пристроїв поблизу…",
   "radar.lookingHint": "Переконайтеся, що обмін увімкнено, а екран активний",
   "radar.noBeacon": "Windows не запустила оголошення Bluetooth. Перевірте Bluetooth або відкрийте AirDrop на іншому пристрої.",

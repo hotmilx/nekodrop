@@ -8,6 +8,8 @@
 #   4. two inbound firewall rules, link-local addresses only
 #   5. the NekoDropService service, started
 # The Wi-Fi card is only taken by the service, and given back on uninstall.
+# On a new setup without a supported Wi-Fi card, or with -LanOnly, install
+# the LAN sharing client without the AirDrop driver, TAP adapter or service.
 # -DryRun says what would happen and changes nothing.
 # -SelfTest checks the card classification and the refusal message below
 # against made-up devices and exits 0 (all pass) or 1; it needs no
@@ -24,7 +26,7 @@
 # only AirDrop (with the radar view) for a new install. Every module's files are
 # always installed; modules.json only says which are on, so the plugin store
 # turns modules on and off without downloading anything.
-param([switch]$DryRun, [string]$Target = "$env:ProgramFiles\nekodrop", [switch]$SelfTest, [string]$Modules = '*')
+param([switch]$DryRun, [string]$Target = "$env:ProgramFiles\nekodrop", [switch]$SelfTest, [string]$Modules = '*', [switch]$LanOnly)
 $ErrorActionPreference = 'Stop'
 
 # Started from PowerShell 7, Windows PowerShell inherits PS7's PSModulePath:
@@ -332,8 +334,8 @@ $NekoModules = @('quickshare', 'huaweishare', 'xiaomi', 'localsend', 'mta', 'rel
 
 # Setup's -Modules auto: what an update keeps on. Nobody loses a part they had:
 # an install from before modules (no modules.json) keeps everything; one with
-# modules.json keeps exactly what it lists; only a new install starts with AirDrop.
-function Get-AutoModules([string]$Dir) {
+# modules.json keeps exactly what it lists; a new install uses the defaults for its mode.
+function Get-AutoModules([string]$Dir, [switch]$LanOnly) {
   $current = Join-Path $Dir 'modules.json'
   if (Test-Path -LiteralPath $current) {
     try {
@@ -343,6 +345,9 @@ function Get-AutoModules([string]$Dir) {
   }
   if (Test-Path -LiteralPath (Join-Path $Dir 'nekodrop.exe')) {
     return [pscustomobject]@{ Spec = '*'; Why = 'earlier install from before modules, all kept on' }
+  }
+  if ($LanOnly) {
+    return [pscustomobject]@{ Spec = 'localsend'; Why = 'new LAN-only install, LocalSend and radar' }
   }
   return [pscustomobject]@{ Spec = ''; Why = 'new install, AirDrop only (more in the plugin store)' }
 }
@@ -678,6 +683,7 @@ if ($SelfTest) {
   New-Item -ItemType Directory -Force $autoDir | Out-Null
   try {
     if (((Resolve-NekoModules (Get-AutoModules $autoDir).Spec).Chosen -join ',') -ne 'radar') { $fail += 'auto: new install is not AirDrop only' }
+    if (((Resolve-NekoModules (Get-AutoModules $autoDir -LanOnly).Spec).Chosen -join ',') -ne 'localsend,radar') { $fail += 'auto: LAN-only install should start with LocalSend and radar' }
     Set-Content -LiteralPath (Join-Path $autoDir 'nekodrop.exe') 'x'
     $mods = Resolve-NekoModules (Get-AutoModules $autoDir).Spec
     if ($mods.Chosen.Count -ne $NekoModules.Count) { $fail += 'auto: an install from before modules lost parts' }
@@ -771,13 +777,21 @@ $TrustStores = 'Root', 'TrustedPublisher'
 $FirewallGroup = 'nekodrop AirDrop'
 $Service = 'NekoDropService'
 
-function Step($what, [scriptblock]$do) {
+function Step($what, [scriptblock]$do, [switch]$AirDropOnly) {
+  if ($AirDropOnly -and $useLanOnly) { return }
   "  $what"
   if (-not $DryRun) { & $do }
 }
 
-$pnpAll = @(Get-PnpDevice -PresentOnly)
-if (-not ($pnpAll | Where-Object { Test-SupportedWifiCard $_ })) {
+$lanMarker = Join-Path $Target 'lan-only'
+$keepLanOnly = $LanOnly -or (Test-Path -LiteralPath $lanMarker -PathType Leaf)
+$useLanOnly = $keepLanOnly
+if (-not $keepLanOnly) {
+  $pnpAll = @(Get-PnpDevice -PresentOnly)
+  $useLanOnly = -not ($pnpAll | Where-Object { Test-SupportedWifiCard $_ })
+}
+if ($useLanOnly -and (Get-Service $Service -ErrorAction SilentlyContinue)) {
+  if ($keepLanOnly) { throw 'Uninstall the existing AirDrop installation before switching to LAN-only mode.' }
   $cnviWifi7 = $pnpAll | Where-Object { Test-UnportedCnviRadio $_ } | Select-Object -First 1
   if ($cnviWifi7) { throw (Format-CnviWifi7Message $cnviWifi7) }
   $unportedBe211 = $pnpAll | Where-Object { Test-UnportedBe211 $_.InstanceId $_.FriendlyName } | Select-Object -First 1
@@ -798,6 +812,7 @@ if (-not ($pnpAll | Where-Object { Test-SupportedWifiCard $_ })) {
   if (-not $refusal) { $refusal = $NoSupportedCard }
   throw $refusal
 }
+if ($useLanOnly) { 'LAN-only mode: AirDrop setup is skipped.' }
 
 'Files'
 # Every process running from the install folder, not only ours by name: the
@@ -822,7 +837,7 @@ function Stop-FromTarget {
   $ours | ForEach-Object { try { $_.WaitForExit(10000) | Out-Null } catch { } }
   $ours
 }
-Step 'stop an earlier service' {
+Step -AirDropOnly 'stop an earlier service' {
   $existingSvc = Get-Service $Service -ErrorAction SilentlyContinue
   if ($existingSvc) {
     if ($existingSvc.Status -eq 'Running') { $script:ServiceWasRunning = $true }
@@ -831,10 +846,10 @@ Step 'stop an earlier service' {
     $deadline = (Get-Date).AddSeconds(20)
     while ((Get-Service $Service).Status -ne 'Stopped' -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 300 }
   }
-  Stop-FromTarget | Out-Null
 }
+Step 'close the previous client' { Stop-FromTarget | Out-Null }
 if ("$Modules".Trim() -eq 'auto') {
-  $auto = Get-AutoModules $Target
+  $auto = Get-AutoModules $Target -LanOnly:$useLanOnly
   $Modules = $auto.Spec
   "  modules: $($auto.Why)"
 }
@@ -860,9 +875,14 @@ Step "copy to $Target" {
     }
   # A file can stay locked a moment after its process exits (or a process may
   # have been started again meanwhile): retry, and say who holds it.
+  $excluded = @('install.ps1', 'tap-windows.exe', 'shell')
+  if ($useLanOnly) {
+    $excluded += 'airdrop', 'appleid', 'awdl', 'driver', 'radio', 'scripts', 'nekodrop-airdrop.exe',
+                 'NekoDropService.*', 'nekodrop-service-rs.exe', 'restore.cmd', 'restore.ps1'
+  }
   for ($try = 1; ; $try++) {
     try {
-      Copy-Item "$Source\*" $Target -Recurse -Force -Exclude @('install.ps1', 'tap-windows.exe', 'shell')
+      Copy-Item "$Source\*" $Target -Recurse -Force -Exclude $excluded
       break
     } catch {
       $held = Stop-FromTarget
@@ -883,7 +903,7 @@ Step "copy to $Target" {
   $srcMsix = Join-Path $Source 'shell\nekodrop-shell.msix'
   $dstShell = Join-Path $Target 'shell'
   $sameRoot = [IO.Path]::GetFullPath($Source).TrimEnd('\') -ieq [IO.Path]::GetFullPath($Target).TrimEnd('\')
-  if (Test-Path -LiteralPath $srcMsix) {
+  if (-not $useLanOnly -and (Test-Path -LiteralPath $srcMsix)) {
     New-Item -ItemType Directory -Force $dstShell | Out-Null
     if (-not $sameRoot) { Copy-Item -LiteralPath $srcMsix -Destination $dstShell -Force }
   }
@@ -936,23 +956,25 @@ Step "copy to $Target" {
     }
   }
   # Upgrades from single-file builds: remove stale .NET self-extract caches left by earlier versions.
-  foreach ($cache in 'C:\Windows\System32\config\systemprofile\AppData\Local\Temp\.net\NekoDropService',
+  $oldCaches = @('C:\Windows\System32\config\systemprofile\AppData\Local\Temp\.net\NekoDropService',
                      'C:\Windows\Temp\.net\NekoDropService',
-                     (Join-Path $env:TEMP '.net\nekodrop')) {
+                     (Join-Path $env:TEMP '.net\nekodrop'))
+  if ($useLanOnly) { $oldCaches = @() }
+  foreach ($cache in $oldCaches) {
     if (Test-Path -LiteralPath $cache) {
       Remove-Item -LiteralPath $cache -Recurse -Force -ErrorAction SilentlyContinue
     }
   }
 }
 
-'Driver'
+if (-not $useLanOnly) { 'Driver' }
 $driver = Join-Path $Target 'driver'
 # The WinUSB package for the USB adapters. Optional in the stage: a PCI-only
 # installer carries just the register proxy.
 $winusbInf = Join-Path $driver 'nekodrop_winusb.inf'
 $hasWinusb = Test-Path -LiteralPath $winusbInf
 # A PC whose only supported card is the USB adapter cannot run without it.
-if (-not $hasWinusb) {
+if (-not $useLanOnly -and -not $hasWinusb) {
   $usbPresent = [bool]@($pnpAll | Where-Object { "$($_.InstanceId)" -match '^USB\\VID_2357&PID_0150(?=&|\\|$)' }).Count
   $pciPresent = [bool]@($pnpAll | Where-Object { (Test-SupportedWifiCard $_) -and "$($_.InstanceId)" -match '^PCI\\' }).Count
   if ($usbPresent -and -not $pciPresent) {
@@ -968,7 +990,7 @@ function Invoke-SignTool([string]$Tool, [string[]]$Arguments) {
   $output = @(& $Tool @Arguments 2>&1 | ForEach-Object { "$_" })
   [pscustomobject]@{ Exit = $LASTEXITCODE; Output = ($output -join ' ').Trim() }
 }
-Step 'sign the driver packages (register proxy, WinUSB) with a certificate made and trusted on this PC' {
+Step -AirDropOnly 'sign the driver packages (register proxy, WinUSB) with a certificate made and trusted on this PC' {
   foreach ($store in $TrustStores) {
     Get-ChildItem "Cert:\LocalMachine\$store" | Where-Object { $_.Subject -eq $CertSubject } | Remove-Item
   }
@@ -1048,7 +1070,7 @@ Step 'sign the driver packages (register proxy, WinUSB) with a certificate made 
     Remove-Item "Cert:\CurrentUser\My\$($cert.Thumbprint)" -DeleteKey
   }
 }
-Step 'add the driver packages to the store (binds nothing)' {
+Step -AirDropOnly 'add the driver packages to the store (binds nothing)' {
   $pnputil = if (-not [Environment]::Is64BitProcess -and (Test-Path "$env:WINDIR\sysnative\pnputil.exe")) {
     "$env:WINDIR\sysnative\pnputil.exe"
   } elseif (Test-Path "$env:WINDIR\System32\pnputil.exe") {
@@ -1065,12 +1087,14 @@ Step 'add the driver packages to the store (binds nothing)' {
 }
 
 'Network'
-Step "nekodrop's own TAP adapter (DHCP) for Wi-Fi beside AirDrop" {
+Step -AirDropOnly "nekodrop's own TAP adapter (DHCP) for Wi-Fi beside AirDrop" {
   try { & "$Source\setup-tap.ps1" -TapSetup "$Source\tap-windows.exe" | Out-Host }
   catch { "    TAP adapter not ready ($($_.Exception.Message)); concurrent mode will fall back to on-demand" }
 }
-Step 'firewall: AirDrop (link-local), Android Share, LocalSend, Quick Share, Huawei and Xiaomi Share (local subnet)' {
+Step 'replace nekodrop firewall rules' {
   Get-NetFirewallRule -Group $FirewallGroup -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+}
+Step -AirDropOnly 'firewall: AirDrop (link-local)' {
   # Remove explicit Block rules for nekodrop's executables (commonly left behind
   # when a user clicks Cancel on a Windows Firewall prompt for python.exe; Block
   # always overrides Allow and breaks IPv6 mDNS loopback discovery, #277).
@@ -1095,6 +1119,8 @@ Step 'firewall: AirDrop (link-local), Android Share, LocalSend, Quick Share, Hua
       New-NetFirewallRule -Group $FirewallGroup -DisplayName 'nekodrop AirDrop engine' -Direction Inbound -Action Allow -Profile Any -Program $engineExe -RemoteAddress 'fe80::/64', 'LocalSubnet' | Out-Null
     }
   }
+}
+Step 'firewall: Android Share, LocalSend, Quick Share, Huawei and Xiaomi Share (local subnet)' {
   $lan = @{ Group = $FirewallGroup; Direction = 'Inbound'; Action = 'Allow'; Profile = 'Any'; RemoteAddress = 'LocalSubnet' }
   New-NetFirewallRule @lan -DisplayName 'nekodrop Android Share' -Protocol TCP -LocalPort '38771-38779' | Out-Null
   New-NetFirewallRule @lan -DisplayName 'nekodrop Android Share probe' -Protocol UDP -LocalPort '38772-38780' | Out-Null
@@ -1111,8 +1137,8 @@ Step 'firewall: AirDrop (link-local), Android Share, LocalSend, Quick Share, Hua
   New-NetFirewallRule @lan -DisplayName 'nekodrop Xiaomi Share' -Protocol TCP -LocalPort '38181-38200' | Out-Null
 }
 
-'Service'
-Step 'install NekoDropService (LocalSystem) and start it if enabled' {
+if (-not $useLanOnly) { 'Service' }
+Step -AirDropOnly 'install NekoDropService (LocalSystem) and start it if enabled' {
   $exe = Join-Path $Target 'NekoDropService.exe'
   if (-not (Get-Service $Service -ErrorAction SilentlyContinue)) {
     New-Service -Name $Service -BinaryPathName "`"$exe`"" -DisplayName 'nekodrop AirDrop' `
@@ -1144,6 +1170,9 @@ Step 'install NekoDropService (LocalSystem) and start it if enabled' {
   if ($serviceDisabled) {
     Write-Warning 'NekoDropService is disabled. To use AirDrop again, set nekodrop AirDrop to Automatic and start it in Windows Services.'
   }
+}
+if ($useLanOnly) {
+  Step 'record LAN-only mode' { [IO.File]::WriteAllText($lanMarker, '') }
 }
 if ($DryRun) { 'Dry run: nothing was changed.' } else { 'nekodrop is installed.'; Stop-Transcript | Out-Null }
 exit 0

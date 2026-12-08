@@ -121,6 +121,8 @@
   "status.starting": "起動中…",
   "status.off": "AirDropは一時停止中",
   "status.noService": "サービスが停止しています",
+  "status.lan": "ローカルネットワーク",
+  "radar.lanHint": "同じローカルネットワークに接続したスマートフォンやタブレットで LocalSend を開いてください。",
   "radar.looking": "近くのAppleデバイスを検索中…",
   "radar.lookingHint": "AirDrop が動き、スクリーンが目覚めていることを確認してください。",
   "radar.noBeacon": "Windows は Bluetooth 広告を開始していません. Bluetooth をチェックしたり、他のデバイスで AirDrop を開いたりします。",

@@ -121,6 +121,8 @@
   "status.starting": "Starting…",
   "status.off": "AirDrop is paused",
   "status.noService": "Service not running",
+  "status.lan": "Local network",
+  "radar.lanHint": "Open LocalSend on your phone or tablet on the same local network.",
   "radar.looking": "Looking for nearby devices…",
   "radar.lookingHint": "Make sure sharing is enabled and the screen is awake",
   "radar.noBeacon": "Windows did not start Bluetooth advertising. Check Bluetooth, or open AirDrop on the other device.",

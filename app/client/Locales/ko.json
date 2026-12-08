@@ -121,6 +121,8 @@
   "status.starting": "시작 중…",
   "status.off": "AirDrop 일시 중지됨",
   "status.noService": "서비스가 실행 중이 아님",
+  "status.lan": "로컬 네트워크",
+  "radar.lanHint": "같은 로컬 네트워크에 연결된 휴대전화나 태블릿에서 LocalSend를 여세요.",
   "radar.looking": "주변 Apple 기기 검색 중…",
   "radar.lookingHint": "AirDrop가 켜져 있고 화면이 깨어 있는지 확인하십시오.",
   "radar.noBeacon": "Windows는 블루투스 광고를 시작하지 않았습니다. 블루투스를 확인하거나 다른 장치에서 AirDrop을 열었습니다.",

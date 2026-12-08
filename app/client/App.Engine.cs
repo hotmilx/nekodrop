@@ -14,6 +14,44 @@ namespace NekoDrop;
 
 public sealed partial class App
 {
+    void StartAirDrop()
+    {
+        KeepAppleIdFresh();
+        Service.State += o => Dispatcher.BeginInvoke(() => OnServiceState(o));
+        Service.Connected += up => Dispatcher.BeginInvoke(() =>
+        {
+            if (up) { ReportPanelVisibility(); return; }
+            Model.Status = L.T("status.noService");
+            Model.ModeChanging = false;
+            Model.ModeNotice = "";
+            _quickModes?.Disconnected();
+            Model.Air = "service_stopped";
+            Model.RadioOn = false;
+            RefreshTrayStatus();
+        });
+        Service.Start();
+        Engine.Event += (source, o) => Dispatcher.BeginInvoke(() =>
+        {
+            if (_quitting) return;
+            if (Engine.IsCurrent(source) && !_restartEngine) OnEngine(o);
+            else if (Engine.IsRetiring(source) && ((string?)o["event"] is "stored" or "lost" ||
+                     (string?)o["event"] == "send" && (string?)o["state"] is "done" or "sent" or "failed" or "declined" or "cancelled"))
+                OnEngine(o);
+        });
+        Engine.Event += (_, o) => { if (!ProgressTooSoon(o)) EngineLog(o.ToJsonString()); };
+        Engine.Log += EngineLog;
+        var wake = _wake = new Wake();
+        wake.AirDropNearby += () => Dispatcher.BeginInvoke(() =>
+        {
+            // Some cards run on demand although Concurrent is chosen (#32).
+            var mode = (string?)Service.Last?["effectiveMode"] ?? (string?)Service.Last?["mode"];
+            if (mode == "ondemand") Service.Wake(fromBle: true);
+        });
+        wake.Start();
+        var watchdog = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+        watchdog.Tick += (_, _) => EngineWatchdog();
+        watchdog.Start();
+    }
 
     void StartEngine()
     {
@@ -30,6 +68,7 @@ public sealed partial class App
 
     Task UpdateEngine(bool restart = false)
     {
+        if (LanOnly) return Task.CompletedTask;
         _restartEngine |= restart || _quitting || !Settings.Discoverable;
         if (_engineBusy) return _engineWork;
         _engineBusy = true;
@@ -69,6 +108,7 @@ public sealed partial class App
 
     void LookForAirDrop(bool on)
     {
+        if (LanOnly) return;
         if (_engineBusy && !Engine.Running) _pendingLook = on;
         else Engine.Look(on);
     }

@@ -167,13 +167,13 @@
               </StackPanel>
             </DockPanel>
             <Border Style="{DynamicResource Rule}" Margin="0,10,0,8"/>
-            <TextBlock Text="{local:T tray.mode}" Style="{StaticResource Dim11}" Margin="0,0,0,4"/>
-            <StackPanel>
+            <StackPanel x:Name="QuickModePanel">
+              <TextBlock Text="{local:T tray.mode}" Style="{StaticResource Dim11}" Margin="0,0,0,4"/>
               <RadioButton x:Name="QuickConcurrent" Style="{StaticResource QuickMode}" Tag="concurrent" Content="{local:T mode.concurrent.short}" Click="QuickMode_Click"/>
               <RadioButton x:Name="QuickOnDemand" Style="{StaticResource QuickMode}" Tag="ondemand" Content="{local:T mode.ondemand.short}" Click="QuickMode_Click"/>
               <RadioButton x:Name="QuickOff" Style="{StaticResource QuickMode}" Tag="off" Content="{local:T mode.off.short}" Click="QuickMode_Click"/>
+              <Border Style="{DynamicResource Rule}" Margin="0,8,0,8"/>
             </StackPanel>
-            <Border Style="{DynamicResource Rule}" Margin="0,8,0,8"/>
             <DockPanel>
               <Button DockPanel.Dock="Right" Style="{DynamicResource LinkButton}" Content="{local:T tray.report}" Click="Report_Click" FontSize="11"/>
               <TextBlock x:Name="ChannelTip" Style="{StaticResource Dim11}" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,8,0"/>

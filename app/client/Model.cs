@@ -181,7 +181,7 @@ public sealed class AppModel : Observable
     public bool RadioOn { get => _radioOn; set => Set(ref _radioOn, value); }
     /// <summary>
     /// What AirDrop is doing, as the design's states: ready, starting, standby
-    /// (on demand), off, error, service_stopped, no_adapter.
+    /// (on demand), off, error, service_stopped, no_adapter, or lan for a LAN-only install.
     /// </summary>
     public string Air { get => _air; set => Set(ref _air, value); }
     /// <summary>concurrent, ondemand or off.</summary>

@@ -24,6 +24,11 @@ public partial class TrayMenu : Window
     public TrayMenu()
     {
         InitializeComponent();
+        if (App.LanOnly)
+        {
+            ModeItem.Visibility = Visibility.Collapsed;
+            WifiItem.Visibility = Visibility.Collapsed;
+        }
         RefreshThemeVisuals();
         AllowItem.Tag = A.Model.Allow ? "" : "";
         AutoAcceptItem.Tag = A.Settings.AutoAcceptMode != "off" ? "" : "";

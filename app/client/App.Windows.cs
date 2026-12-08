@@ -136,7 +136,7 @@ public sealed partial class App
     {
         _dragWatcher?.Dispose();
         _dragWatcher = null;
-        if (!Settings.DragFloatWindow || Settings.FinderLook)
+        if (!Settings.DragFloatWindow || UseFinder)
         {
             _dragFloat?.ShutImmediate();
             return;
@@ -155,7 +155,7 @@ public sealed partial class App
     public void ApplyFinderLook()
     {
         ApplyDragFloat();
-        if (!Settings.FinderLook)
+        if (!UseFinder)
         {
             if (_finderWindow is { IsVisible: true })
             {
@@ -304,7 +304,7 @@ public sealed partial class App
     FinderWindow? _finderWindow;
     public void ShowWindow()
     {
-        if (Settings.FinderLook) { ShowFinder(); return; }
+        if (UseFinder) { ShowFinder(); return; }
         if (_openingPanel) return; // a second click that lands inside the first one
         _openingPanel = true;
         try
@@ -443,6 +443,7 @@ public sealed partial class App
 
     public void ShowWifi()
     {
+        if (LanOnly) return;
         if (_wifiWindow is null)
         {
             _wifiWindow = new WifiWindow();

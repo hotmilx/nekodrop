@@ -23,6 +23,12 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        if (App.LanOnly)
+        {
+            WifiButton.Visibility = Visibility.Collapsed;
+            MarkButton.Visibility = Visibility.Collapsed;
+            QuickModePanel.Visibility = Visibility.Collapsed;
+        }
         Native.Chrome(this, caption: 0); // docked to the screen's edge: nothing to drag
         // A tool, not an app of its own: it slides out at the right edge of
         // the screen and goes away when something else is clicked.
@@ -98,6 +104,7 @@ public partial class MainWindow : Window
     /// <summary>The words and dot colour of a state (the design's status pill).</summary>
     public static (string Label, string Dot) Status(string air) => air switch
     {
+        "lan" => (L.T("status.lan"), "Accent"),
         "ready" => (L.T("pill.ready"), "Success"),
         "starting" => (L.T("status.starting"), "Warn"),
         "standby" => (L.T("pill.standby"), "Text3"),
@@ -130,6 +137,7 @@ public partial class MainWindow : Window
     void RefreshQuickMode()
     {
         if (!StatusPopup.IsOpen) return;
+        if (App.LanOnly) { ChannelTip.Text = L.T("status.lan"); return; }
         var selection = A.QuickModes;
         var m = A.Model;
         var shown = selection.Requested ?? m.Mode;
@@ -192,6 +200,7 @@ public partial class MainWindow : Window
     /// <summary>The mark in the accent while receiving, grey while not, and what it means on hover.</summary>
     public void ShowMark()
     {
+        if (App.LanOnly) return;
         var mode = AppleIdentity.Receiving;
         Mark.SetResourceReference(AirDropMark.BrushProperty, mode == "off" ? "Text3" : "Accent");
         MarkButton.ToolTip = L.T("recv.title") + ": " +

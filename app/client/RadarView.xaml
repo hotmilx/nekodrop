@@ -640,7 +640,7 @@
           </ScrollViewer>
 
           <!-- What AirDrop is for, and who is allowed to find this PC -->
-          <StackPanel Grid.Row="3" Margin="0,4,0,0">
+          <StackPanel x:Name="AirDropFooter" Grid.Row="3" Margin="0,4,0,0">
             <Border BorderBrush="{DynamicResource Border}" BorderThickness="0,1,0,0" Padding="0,10,0,0">
               <StackPanel>
                 <TextBlock Text="{local:T airdrop.hint}" FontSize="11" Foreground="{DynamicResource Text3}" TextWrapping="Wrap"/>

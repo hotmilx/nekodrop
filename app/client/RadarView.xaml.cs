@@ -295,7 +295,7 @@ public partial class RadarView : UserControl
         var none = A.Model.Devices.Count == 0;
         var mtaActive = A.Model.MtaOn || A.Model.LocalSendOn || A.Model.XiaomiOn ||
             A.Model.QuickShareOn || A.Model.HuaweiShareOn || A.Model.OtherProtocolOn; /* LAN sharing works without the radio */
-        var ready = air == "ready" || (mtaActive && !none);
+        var ready = air is "ready" or "lan" || (mtaActive && !none);
         var blocked = !mtaActive && air is "off" or "error" or "service_stopped" or "no_adapter";
         // The list shows devices only; every other state is drawn on the radar.
         var list = !blocked && ready && !none && ShowList;
@@ -309,12 +309,22 @@ public partial class RadarView : UserControl
         RadarItems.Visibility = ready ? Visibility.Visible : Visibility.Collapsed;
         if (grid) UpdateIdentity();
         GridEmpty.Visibility = grid && none ? Visibility.Visible : Visibility.Collapsed;
+        if (air == "lan")
+        {
+            AirDropFooter.Visibility = Visibility.Collapsed;
+            GridEmpty.Text = L.T(A.Model.LocalSendOn ? "radar.lanHint" : "radar.looking");
+        }
 
         if (blocked) ShowBlocked(air);
 
         // Below the hub: looking (no device yet), standby, starting.
         string title = "", text = "", button = "";
-        if (air == "ready" && none)
+        if (air == "lan" && none && A.Model.LocalSendOn)
+        {
+            title = L.T("radar.looking");
+            text = L.T("radar.lanHint");
+        }
+        else if (air == "ready" && none)
         {
             title = L.T("radar.looking");
             text = L.T(A.Model.RadioDeaf ? "radar.deaf" : A.Model.ContactsOnly > 0 ? "radar.contactsOnly"
@@ -558,7 +568,7 @@ public partial class RadarView : UserControl
         var name = string.IsNullOrWhiteSpace(A.Settings.DeviceName) ? Environment.MachineName : A.Settings.DeviceName.Trim();
         IdentityName.Text = name;
         IdentityMark.Text = name.Length > 0 ? name[..1].ToUpperInvariant() : "?";
-        UpdateDiscover();
+        if (!App.LanOnly) UpdateDiscover();
     }
 
     /// <summary>Everyone, Contacts Only or Off: the three states of the footer link.</summary>

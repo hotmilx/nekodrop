@@ -63,6 +63,15 @@ public partial class SettingsWindow : Window
         InitializeComponent();
         Native.Chrome(this);
         HideMissingModules();
+        if (App.LanOnly)
+        {
+            TabAppleId.Visibility = Visibility.Collapsed;
+            TabHardware.Visibility = Visibility.Collapsed;
+            WifiModeCard.Visibility = Visibility.Collapsed;
+            HideRow(FinderLookBox);
+            HideCard(MediaOriginal);
+            if (tab is "appleid" or "hardware") tab = "general";
+        }
         var s = A.Settings;
         NameBox.Text = s.DeviceName;
         _customFolder = s.CustomSaveFolder;
@@ -600,13 +609,17 @@ public partial class SettingsWindow : Window
         s.AutoCopyReceivedText = AutoCopyTextBox.IsChecked == true;
         s.PreserveTimestamps = PreserveTimestampsBox.IsChecked == true;
         s.StartWithWindows = StartupBox.IsChecked == true;
-        var appleIdOn = AppleIdOnBox.IsChecked == true;
-        var receive = appleIdOn && ReceiveContacts.IsChecked == true && AppleIdentity.Present ? "contacts" : "everyone";
-        var receiveChanged = receive != s.Receive || appleIdOn != s.AppleIdOn;
-        s.AppleIdOn = appleIdOn;
-        s.Receive = receive;
-        s.AppleIdClientInfo = AppleIdSession.CleanHeader(AppleIdClientInfoBox.Text) ?? "";
-        s.AppleIdUserAgent = AppleIdSession.CleanHeader(AppleIdUserAgentBox.Text) ?? "";
+        var receiveChanged = false;
+        if (!App.LanOnly)
+        {
+            var appleIdOn = AppleIdOnBox.IsChecked == true;
+            var receive = appleIdOn && ReceiveContacts.IsChecked == true && AppleIdentity.Present ? "contacts" : "everyone";
+            receiveChanged = receive != s.Receive || appleIdOn != s.AppleIdOn;
+            s.AppleIdOn = appleIdOn;
+            s.Receive = receive;
+            s.AppleIdClientInfo = AppleIdSession.CleanHeader(AppleIdClientInfoBox.Text) ?? "";
+            s.AppleIdUserAgent = AppleIdSession.CleanHeader(AppleIdUserAgentBox.Text) ?? "";
+        }
         s.MtaOn = MtaOnBox.IsChecked == true;
         s.LocalSendOn = LocalSendOnBox.IsChecked == true;
         s.QuickShareOn = QuickShareOnBox.IsChecked == true;
@@ -1165,6 +1178,7 @@ public partial class SettingsWindow : Window
         var ends = new List<RelayEnd>();
         void Add(RelayEnd e)
         {
+            if (App.LanOnly && e.Protocol == RelayEnd.AirDrop) return;
             if (!ends.Any(x => x.Same(e))) ends.Add(e);
         }
         foreach (var r in _relayRules) { Add(r.From); Add(r.To); }

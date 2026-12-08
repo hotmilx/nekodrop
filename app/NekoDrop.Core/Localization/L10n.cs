@@ -240,6 +240,8 @@ public static class L
         ["status.starting"] = ("正在准备…", "Starting…"),
         ["status.off"] = ("AirDrop 已暂停", "AirDrop is paused"),
         ["status.noService"] = ("服务未运行", "Service not running"),
+        ["status.lan"] = ("局域网", "Local network"),
+        ["radar.lanHint"] = ("请在连接到同一局域网的手机或平板上打开 LocalSend。", "Open LocalSend on your phone or tablet on the same local network."),
         ["radar.looking"] = ("正在寻找附近的设备…", "Looking for nearby devices…"),
         ["radar.lookingHint"] = ("请确认对方已开启互传并保持亮屏", "Make sure sharing is enabled and the screen is awake"),
         ["radar.noBeacon"] = ("Windows 未能启动蓝牙广播。检查蓝牙是否开启，或在对方打开 AirDrop 分享面板。",

@@ -50,7 +50,7 @@
               <TextBlock Text="{local:T tray.mode}"/>
             </DockPanel>
           </Button>
-          <Button Style="{DynamicResource TrayMenuItem}" Background="Transparent" Tag="&#xE701;" Click="Wifi_Click">
+          <Button x:Name="WifiItem" Style="{DynamicResource TrayMenuItem}" Background="Transparent" Tag="&#xE701;" Click="Wifi_Click">
             <TextBlock Text="{local:T wifi.tray}"/>
           </Button>
           <Border Style="{DynamicResource Rule}" Margin="4,5"/>
