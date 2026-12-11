@@ -12,6 +12,7 @@ on:
       - '.github/workflows/build.yml'
       - 'driver/regproxy/regproxy_ioctl.h'
       - 'radiocommon/**'
+      - 'rust/**'
       - 'driver/winusb/**'
       - 'mtradio/src/**'
       - 'iwxradio/src/**'
@@ -76,7 +77,7 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
-      - name: Rust (Apple ID sign-in)
+      - name: Rust (Apple ID sign-in & backend workspace)
         shell: pwsh
         run: |
           rustup toolchain install stable --profile minimal --target x86_64-pc-windows-msvc,i686-pc-windows-msvc
@@ -93,6 +94,9 @@ jobs:
       - name: Build and sign the WinUSB driver package (RTL8832CU USB)
         shell: pwsh
         run: .\scripts\package-driver.ps1
+      - name: Rust backend workspace tests
+        shell: pwsh
+        run: cargo test --manifest-path rust\Cargo.toml --locked --workspace
       - name: Bluetooth beacon script (dry run, Windows PowerShell 5.1)
         shell: pwsh
         run: |

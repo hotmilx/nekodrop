@@ -137,8 +137,7 @@ foreach ($f in 'signtool.exe', 'signtool.exe.manifest', 'mssign32.dll', 'wintrus
 $publishArgs = '--self-contained', 'true', '-p:PublishSingleFile=false', '-p:DebugType=none'
 $pubSvc = "$repo\build\publish-service"
 $pubCli = "$repo\build\publish-client"
-$pubLink = "$repo\build\publish-flclash-link"
-foreach ($d in $pubSvc, $pubCli, $pubLink) {
+foreach ($d in $pubSvc, $pubCli) {
   if (Test-Path $d) { Remove-Item $d -Recurse -Force }
   New-Item -ItemType Directory -Force $d | Out-Null
 }
@@ -146,13 +145,10 @@ dotnet publish "$repo\app\service\NekoDrop.Service.csproj" -c Release -o $pubSvc
 if ($LASTEXITCODE -ne 0) { throw 'service publish failed' }
 dotnet publish "$repo\app\client\NekoDrop.csproj" -c Release -o $pubCli --nologo -v q @publishArgs
 if ($LASTEXITCODE -ne 0) { throw 'client publish failed' }
-# The optional Clash TUN watcher (#196) shares the same runtime folder.
-dotnet publish "$repo\app\flclash-link\FlClashLink.csproj" -c Release -r win-x64 -o $pubLink --nologo -v q @publishArgs
-if ($LASTEXITCODE -ne 0) { throw 'Clash egress watcher publish failed' }
 
 $seen = @{}
 $conflicts = @()
-foreach ($dir in $pubSvc, $pubCli, $pubLink) {
+foreach ($dir in $pubSvc, $pubCli) {
   foreach ($f in Get-ChildItem $dir -Recurse -File) {
     $rel = $f.FullName.Substring($dir.Length + 1).ToLowerInvariant()
     $hash = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash
@@ -161,11 +157,31 @@ foreach ($dir in $pubSvc, $pubCli, $pubLink) {
   }
 }
 if ($conflicts.Count -gt 0) {
-  throw "Shared .NET runtime conflict between service, client and Clash watcher (keep package versions aligned): $(($conflicts | Sort-Object -Unique) -join ', ')"
+  throw "Shared .NET runtime conflict between service and client (keep package versions aligned): $(($conflicts | Sort-Object -Unique) -join ', ')"
 }
 Copy-Item "$pubSvc\*" $stage -Recurse -Force
 Copy-Item "$pubCli\*" $stage -Recurse -Force
-Copy-Item "$pubLink\*" $stage -Recurse -Force
+
+'rust backend (nekodrop-flclash-link, nekodrop-cli, nekodrop-service-rs)'
+$cargo = (Get-Command cargo -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source)
+if (-not $cargo -and (Test-Path "$env:USERPROFILE\.cargo\bin\cargo.exe")) { $cargo = "$env:USERPROFILE\.cargo\bin\cargo.exe" }
+if (-not $cargo) { throw 'cargo not found: Rust toolchain is required to build the Rust backend workspace' }
+Push-Location "$repo\rust"
+try {
+  & $cargo build --release --locked --workspace
+  if ($LASTEXITCODE -ne 0) { throw 'Rust backend workspace build failed' }
+} finally { Pop-Location }
+Copy-Item "$repo\rust\target\release\nekodrop-flclash-link.exe" "$stage\nekodrop-flclash-link.exe" -Force
+Copy-Item "$repo\rust\target\release\nekodrop-cli.exe" "$stage\nekodrop-cli.exe" -Force
+Copy-Item "$repo\rust\target\release\nekodrop-service.exe" "$stage\nekodrop-service-rs.exe" -Force
+& "$stage\nekodrop-flclash-link.exe" --selftest
+if ($LASTEXITCODE -ne 0) { throw 'Rust nekodrop-flclash-link self-test failed' }
+& "$stage\nekodrop-service-rs.exe" --selftest
+if ($LASTEXITCODE -ne 0) { throw 'Rust nekodrop-service-rs self-test failed' }
+& "$stage\nekodrop-cli.exe" selftest
+if ($LASTEXITCODE -ne 0) { throw 'Rust nekodrop-cli self-test failed' }
+& "$stage\nekodrop-cli.exe" verify-manifests "$repo"
+if ($LASTEXITCODE -ne 0) { throw 'Rust nekodrop-cli manifest verification failed' }
 # The WPF runtime pack ships satellite resources for 13 languages even though the
 # client lists 9 in SatelliteResourceLanguages (the property does not filter the
 # framework's satellites). Drop the rest: about 8 MB of the installed size.

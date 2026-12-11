@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //! Clash / Mihomo loopback HTTP controller client and lease-safe egress reconciler.
 
+use crate::discovery::ProxyEndpoint;
 use crate::link_store::{Lease, LinkStore};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::time::Duration;
 use thiserror::Error;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use uuid::Uuid;
+
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(4);
 
 #[derive(Debug, Error)]
 pub enum ControllerError {
@@ -61,7 +65,9 @@ impl LoopbackController {
 
     async fn request(&self, method: &str, path: &str, body: Option<&str>) -> Result<(u16, String), ControllerError> {
         let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), self.port);
-        let mut stream = TcpStream::connect(addr).await?;
+        let mut stream = tokio::time::timeout(REQUEST_TIMEOUT, TcpStream::connect(addr))
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "controller connect timed out"))??;
         let payload = body.unwrap_or("");
         let mut req = format!(
             "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\nConnection: close\r\n",
@@ -73,22 +79,162 @@ impl LoopbackController {
         }
         req.push_str("\r\n");
         req.push_str(payload);
-        stream.write_all(req.as_bytes()).await?;
-        stream.flush().await?;
+        tokio::time::timeout(REQUEST_TIMEOUT, async {
+            stream.write_all(req.as_bytes()).await?;
+            stream.flush().await?;
+            let mut resp = Vec::with_capacity(4096);
+            stream.take(1024 * 1024).read_to_end(&mut resp).await?;
+            Ok::<Vec<u8>, io::Error>(resp)
+        })
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "controller HTTP request timed out"))?
+        .map_err(ControllerError::Io)
+        .and_then(|resp| parse_http_response(&resp))
+    }
+}
 
-        let mut resp = Vec::with_capacity(4096);
-        stream.take(1024 * 1024).read_to_end(&mut resp).await?;
-        let text = String::from_utf8_lossy(&resp);
-        let (head, body_part) = text
-            .split_once("\r\n\r\n")
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "malformed HTTP response"))?;
-        let status = head
-            .lines()
-            .next()
-            .and_then(|l| l.split_whitespace().nth(1))
-            .and_then(|code| code.parse::<u16>().ok())
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing HTTP status"))?;
-        Ok((status, body_part.to_string()))
+fn parse_http_response(resp: &[u8]) -> Result<(u16, String), ControllerError> {
+    let text = String::from_utf8_lossy(resp);
+    let (head, body_part) = text
+        .split_once("\r\n\r\n")
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "malformed HTTP response"))?;
+    let status = head
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|code| code.parse::<u16>().ok())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing HTTP status"))?;
+    Ok((status, body_part.to_string()))
+}
+
+/// HTTP/1.1 over a local Windows named pipe (`\\.\pipe\<name>`), used by Clash Verge Rev / Mihomo.
+pub struct NamedPipeController {
+    pipe_name: String,
+    core_path: Option<String>,
+}
+
+impl NamedPipeController {
+    pub fn new(pipe_name: impl Into<String>, core_path: Option<String>) -> Self {
+        Self {
+            pipe_name: pipe_name.into(),
+            core_path,
+        }
+    }
+
+    #[cfg(windows)]
+    async fn request(&self, method: &str, path: &str, body: Option<&str>) -> Result<(u16, String), ControllerError> {
+        use tokio::net::windows::named_pipe::ClientOptions;
+
+        let full_path = format!(r"\\.\pipe\{}", self.pipe_name);
+        let mut pipe = ClientOptions::new().read(true).write(true).open(&full_path)?;
+        let payload = body.unwrap_or("");
+        let mut req = format!(
+            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n"
+        );
+        if body.is_some() {
+            req.push_str("Content-Type: application/json\r\n");
+            req.push_str(&format!("Content-Length: {}\r\n", payload.len()));
+        }
+        req.push_str("\r\n");
+        req.push_str(payload);
+
+        let resp = tokio::time::timeout(REQUEST_TIMEOUT, async {
+            pipe.write_all(req.as_bytes()).await?;
+            pipe.flush().await?;
+            let mut buf = Vec::with_capacity(4096);
+            pipe.take(1024 * 1024).read_to_end(&mut buf).await?;
+            Ok::<Vec<u8>, io::Error>(buf)
+        })
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "named pipe HTTP timed out"))??;
+        parse_http_response(&resp)
+    }
+
+    #[cfg(not(windows))]
+    async fn request(&self, _method: &str, _path: &str, _body: Option<&str>) -> Result<(u16, String), ControllerError> {
+        Err(ControllerError::Io(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "named pipe controller requires Windows",
+        )))
+    }
+}
+
+impl ControllerApi for NamedPipeController {
+    async fn get_interface(&mut self) -> Result<String, ControllerError> {
+        let (status, body) = self.request("GET", "/configs", None).await?;
+        if !(200..300).contains(&status) {
+            return Err(ControllerError::HttpStatus(status));
+        }
+        let val: serde_json::Value = serde_json::from_str(&body)?;
+        val.get("interface-name")
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+            .ok_or(ControllerError::UnsupportedController)
+    }
+
+    async fn set_interface(&mut self, name: &str) -> Result<(), ControllerError> {
+        let body = serde_json::json!({ "interface-name": name }).to_string();
+        let (status, _) = self.request("PATCH", "/configs", Some(&body)).await?;
+        if !(200..300).contains(&status) {
+            return Err(ControllerError::HttpStatus(status));
+        }
+        Ok(())
+    }
+
+    fn core_path(&self) -> Option<&str> {
+        self.core_path.as_deref()
+    }
+}
+
+/// Unified controller over either IPv4 loopback TCP or local Windows named pipe.
+pub enum DynamicController {
+    Tcp(LoopbackController),
+    Pipe(NamedPipeController),
+}
+
+impl DynamicController {
+    pub fn from_endpoint(endpoint: &ProxyEndpoint) -> Result<Self, ControllerError> {
+        match endpoint {
+            ProxyEndpoint::Tcp {
+                port,
+                secret,
+                core_path,
+            } => Ok(Self::Tcp(LoopbackController::new(
+                *port,
+                secret.clone(),
+                core_path.clone(),
+            )?)),
+            ProxyEndpoint::Pipe {
+                pipe_name,
+                core_path,
+            } => Ok(Self::Pipe(NamedPipeController::new(
+                pipe_name.clone(),
+                core_path.clone(),
+            ))),
+        }
+    }
+}
+
+impl ControllerApi for DynamicController {
+    async fn get_interface(&mut self) -> Result<String, ControllerError> {
+        match self {
+            Self::Tcp(c) => c.get_interface().await,
+            Self::Pipe(c) => c.get_interface().await,
+        }
+    }
+
+    async fn set_interface(&mut self, name: &str) -> Result<(), ControllerError> {
+        match self {
+            Self::Tcp(c) => c.set_interface(name).await,
+            Self::Pipe(c) => c.set_interface(name).await,
+        }
+    }
+
+    fn core_path(&self) -> Option<&str> {
+        match self {
+            Self::Tcp(c) => c.core_path(),
+            Self::Pipe(c) => c.core_path(),
+        }
     }
 }
 
@@ -132,6 +278,20 @@ impl EgressReconciler {
             store,
             restored: false,
         }
+    }
+
+    pub fn has_lease(&self) -> bool {
+        self.store.read_lease().ok().flatten().is_some()
+    }
+
+    pub fn mark_idle_if_needed(&mut self) {
+        if !self.restored {
+            self.store.status("idle", None, None, None);
+        }
+    }
+
+    pub fn mark_waiting(&mut self, detail: impl Into<String>) {
+        self.store.status("waiting", None, None, Some(detail.into()));
     }
 
     pub async fn reconcile<C: ControllerApi>(

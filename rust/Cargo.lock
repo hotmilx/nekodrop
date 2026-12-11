@@ -390,9 +390,12 @@ dependencies = [
 name = "nekodrop-flclash-link"
 version = "0.1.0"
 dependencies = [
+ "base64",
+ "hex",
  "nekodrop-contracts",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "thiserror",
  "tokio",

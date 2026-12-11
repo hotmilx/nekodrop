@@ -7,7 +7,7 @@
 #include "rtw89_gain.h"
 #include "rtw89_mac_phy.h"
 #include "rtw89_rx.h"
-#include "../../mtradio/src/dma.h"
+#include "dma.h"
 
 #include <array>
 #include <cstddef>
