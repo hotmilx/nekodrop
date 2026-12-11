@@ -4,17 +4,23 @@
 //! Modes:
 //! - `--selftest`: runs offline hardware catalog, NPP-Radio v1 plugin host, parser, and state machine checks.
 //! - `--console`: runs interactively in a console window serving `\\.\pipe\nekodrop`.
-//! - `--dump-profiles`: prints all 33 built-in + loaded plugin hardware profiles as JSON.
+//! - `--dump-profiles`: prints all 35 built-in + loaded plugin hardware profiles as JSON.
 //! - (default on Windows): registers with Windows Service Control Manager (`NekoDropService`).
 
 #![allow(dead_code)]
 mod awdl_policy;
+mod card;
 mod card_catalog;
 mod config;
-mod control_pipe;
 mod control_parser;
+mod control_pipe;
+mod passive_wake_gate;
+mod process_runner;
+mod radio_backends;
 mod radio_plugin_host;
 mod supervisor;
+mod tap_mac;
+mod wifi_selection;
 
 use config::ServiceConfig;
 use control_pipe::ControlPipeServer;
@@ -217,11 +223,30 @@ fn run_windows_service() -> windows_service::Result<()> {
 
 fn run_selftest() -> Result<String, String> {
     let profiles = card_catalog::builtin_profiles();
-    if profiles.len() != 33 {
-        return Err(format!("expected 33 profiles, got {}", profiles.len()));
+    if profiles.len() != 35 {
+        return Err(format!("expected 35 profiles, got {}", profiles.len()));
+    }
+    let ax210 = card_catalog::classify_instance_id(r"PCI\VEN_8086&DEV_2725&SUBSYS_00248086\4&1")
+        .ok_or_else(|| "failed to classify AX210 profile".to_string())?;
+    let launch = radio_backends::build_radio_launch(&radio_backends::RadioStart::new(ax210.clone(), 149));
+    if launch.exe_name != "nekodrop-radio.exe" {
+        return Err(format!("unexpected AX210 radio exe: {}", launch.exe_name));
+    }
+    let mut gate = passive_wake_gate::PassiveWakeGate::new();
+    let now = std::time::Instant::now();
+    if !gate.observe(now, false) {
+        return Err("passive wake gate should trigger on first burst".into());
+    }
+    let mac = process_runner::stable_awdl_mac_from_parts("selftest-guid", 0x1234_5678, 1_700_000_000);
+    if mac.len() != 17 || !mac.starts_with("02:") {
+        return Err(format!("invalid stable AWDL MAC: {mac}"));
+    }
+    let _ = tap_mac::normalize_mac("aa-bb-cc-dd-ee-ff")
+        .ok_or_else(|| "tap_mac normalize failed".to_string())?;
+    if !wifi_selection::is_open("open") {
+        return Err("wifi_selection::is_open(\"open\") returned false".into());
     }
     let sup = Supervisor::new(ServiceConfig::default(), &RadioPluginHost::default());
-    let now = std::time::Instant::now();
     sup.ingest_radio_line(r#"{"v":1,"event":"ready","channel":149}"#, now);
     if sup.snapshot()["radio"] != "on" || sup.snapshot()["channel"] != 149 {
         return Err("NPP-Radio v1 ready event did not update state".into());
@@ -231,7 +256,7 @@ fn run_selftest() -> Result<String, String> {
         return Err("mode transition failed".into());
     }
     Ok(format!(
-        "nekodrop-service (rust) selftest passed ({} profiles, NPP-Radio v1 & mode checks ok)",
+        "nekodrop-service (rust) selftest passed ({} profiles, radio backends, PnP/MAC/Wi-Fi/wake/NPP-Radio v1 checks ok)",
         profiles.len()
     ))
 }

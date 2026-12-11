@@ -21,10 +21,7 @@ async fn main() -> std::process::ExitCode {
             let root = args.get(1).map(String::as_str).unwrap_or(".");
             cmd_plugins(Path::new(root))
         }
-        Some("selftest") => {
-            println!("nekodrop-cli (rust) selftest: ok");
-            std::process::ExitCode::SUCCESS
-        }
+        Some("selftest") => cmd_selftest(),
         _ => {
             println!("Usage: nekodrop-cli <status | verify-manifests [repo-root] | plugins <dir> | selftest>");
             std::process::ExitCode::SUCCESS
@@ -132,5 +129,26 @@ fn cmd_plugins(root: &Path) -> std::process::ExitCode {
     for (folder, err) in &host.broken {
         eprintln!("  BROKEN {folder}: {err}");
     }
+    std::process::ExitCode::SUCCESS
+}
+
+fn cmd_selftest() -> std::process::ExitCode {
+    if nekodrop_core::identity::normalize_email(" Test@Example.COM ") != "test@example.com" {
+        eprintln!("nekodrop-cli selftest failed: identity::normalize_email");
+        return std::process::ExitCode::FAILURE;
+    }
+    if !nekodrop_core::networking::is_private_ipv4(std::net::Ipv4Addr::new(192, 168, 1, 10)) {
+        eprintln!("nekodrop-cli selftest failed: networking::is_private_ipv4");
+        return std::process::ExitCode::FAILURE;
+    }
+    let sid = nekodrop_core::airdrop_engine::generate_service_id();
+    if sid.len() != 12 {
+        eprintln!("nekodrop-cli selftest failed: airdrop_engine::generate_service_id");
+        return std::process::ExitCode::FAILURE;
+    }
+    let mod_count = nekodrop_core::modules::Modules::ALL.len();
+    println!(
+        "nekodrop-cli (rust) selftest: ok ({mod_count} core modules, identity/net/engine checks ok)"
+    );
     std::process::ExitCode::SUCCESS
 }

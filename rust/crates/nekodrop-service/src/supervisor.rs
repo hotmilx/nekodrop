@@ -10,6 +10,8 @@ use crate::awdl_policy::{AwdlChannelPolicy, RxDeafDetector, TxStallDetector};
 use crate::card_catalog::{builtin_profiles, AdapterCapabilities, AdapterProfile};
 use crate::config::{NetMode, ServiceConfig};
 use crate::control_parser::{parse_radio_line, RadioControlEvent};
+use crate::passive_wake_gate::PassiveWakeGate;
+use crate::radio_backends;
 use crate::radio_plugin_host::RadioPluginHost;
 use nekodrop_contracts::service_protocol::{commands, events};
 use serde_json::{json, Value};
@@ -48,11 +50,13 @@ pub struct SupervisorInner {
     pub concurrent_fallback: String,
     pub scanning: bool,
     pub card_name: String,
+    pub active_profile: Option<AdapterProfile>,
     pub caps: AdapterCapabilities,
     pub profiles: Vec<AdapterProfile>,
     pub visible_panels: HashSet<u64>,
     pub tx_stall: TxStallDetector,
     pub rx_deaf: RxDeafDetector,
+    pub passive_wake_gate: PassiveWakeGate,
     pub rx_to_us: i64,
     pub rx_awdl: i64,
     pub awdl_attached: bool,
@@ -75,15 +79,18 @@ impl SupervisorInner {
     }
 
     pub fn snapshot(&self) -> Value {
-        let supported_options: Vec<&str> = {
-            let mut v = Vec::new();
-            if self.caps.supports_fast_send {
-                v.push("highThroughput");
+        let supported_options: Vec<&str> = match &self.active_profile {
+            Some(profile) => radio_backends::supported_options(profile).to_wire_names(),
+            None => {
+                let mut v = Vec::new();
+                if self.caps.supports_fast_send {
+                    v.push("highThroughput");
+                }
+                if self.caps.supports_concurrent_wifi {
+                    v.push("dataPlaneAccel");
+                }
+                v
             }
-            if self.caps.supports_concurrent_wifi {
-                v.push("dataPlaneAccel");
-            }
-            v
         };
         json!({
             "event": events::STATE,
@@ -143,11 +150,13 @@ impl Supervisor {
             concurrent_fallback: String::new(),
             scanning: false,
             card_name: String::new(),
+            active_profile: None,
             caps: AdapterCapabilities::INTEL_DEFAULT,
             profiles,
             visible_panels: HashSet::new(),
             tx_stall: TxStallDetector::new(),
             rx_deaf: RxDeafDetector::new(),
+            passive_wake_gate: PassiveWakeGate::new(),
             rx_to_us: 0,
             rx_awdl: 0,
             awdl_attached: false,
@@ -469,7 +478,7 @@ mod tests {
     #[test]
     fn mode_transitions_and_radio_json_ingestion() {
         let sup = Supervisor::new(ServiceConfig::default(), &RadioPluginHost::default());
-        assert_eq!(sup.profile_count(), 33);
+        assert_eq!(sup.profile_count(), 35);
 
         // Mode command updates snapshot
         sup.handle_command(1, &json!({"do": "mode", "mode": "ondemand"}));

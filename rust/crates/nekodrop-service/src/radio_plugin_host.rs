@@ -145,7 +145,13 @@ fn load_one(
         ));
     }
 
-    let profiles = profiles_from_radio_plugin(&manifest);
+    let mut profiles = profiles_from_radio_plugin(&manifest);
+    let exe_str = canon_exe.to_string_lossy().into_owned();
+    for p in &mut profiles {
+        if let Some(launch) = p.plugin_launch.as_mut() {
+            launch.exe_path = Some(exe_str.clone());
+        }
+    }
     Ok(LoadedRadioPlugin {
         manifest,
         directory: canon_dir,
