@@ -8,6 +8,7 @@
 /app/*/obj/
 /sdk/plugin-dotnet/*/bin/
 /sdk/plugin-dotnet/*/obj/
+/rust/target/
 
 __pycache__/
 *.pyc
