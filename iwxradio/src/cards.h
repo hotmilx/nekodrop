@@ -48,7 +48,7 @@ constexpr bool is_ax201_sof_hr2(uint16_t device, uint32_t subsystem_id, uint32_t
 /* The PCI device IDs nekodrop binds to (the register proxy's INF lists the same). */
 constexpr uint16_t kDeviceIds[] = {0x02F0, 0x06F0, 0x34F0, 0x3DF0, 0x4DF0, 0x43F0, 0xA0F0, 0x2723,
                                    0x2725, 0x7A70, 0x7AF0, 0x51F0, 0x51F1, 0x54F0, 0x7F70, 0x7740,
-                                   0xA840, 0x7E40};
+                                   0xA840, 0x7E40, 0xE440};
 
 /* --family <name>: a representative device ID of each family, for a card
  * the user matched to a model by hand (Settings, "Wi-Fi card"). The keys are
@@ -88,6 +88,9 @@ inline CardInfo select(uint16_t device, uint32_t hw_rev, uint32_t rf_id, uint32_
     c.ax210 = true; c.bz = true; c.integrated = false;
     c.xtal_latency = 12000; c.low_latency_xtal = true; break;
   case 0x7740: case 0xA840: /* iwl_bz_mac_cfg: integrated Bz (AX203/AX211, BE201) */
+    c.ax210 = true; c.bz = true;
+    c.xtal_latency = 12000; c.ltr_delay = kLtr2500; c.low_latency_xtal = true; break;
+  case 0xE440: /* iwl_sc_mac_cfg: integrated Sc (AX211 Panther Lake / BE211) */
     c.ax210 = true; c.bz = true;
     c.xtal_latency = 12000; c.ltr_delay = kLtr2500; c.low_latency_xtal = true; break;
   case 0x2720: c.why = "Intel QnJ (8086:2720): its firmware (QuQnj, API 48) is not shipped upstream"; return c;
@@ -158,10 +161,27 @@ inline CardInfo select(uint16_t device, uint32_t hw_rev, uint32_t rf_id, uint32_
     if (fm) {
       c.firmware = "iwlwifi-gl-c0-fm-c0-100.ucode";
       c.name = "Intel(R) Wi-Fi 7 BE200 320MHz";
+      /* Same FM radio + MLD API 100 firmware lineage as BE201: defer the AWDL
+       * listener until after the Wi-Fi station associates so LINK_CONFIG does
+       * not hit LMAC ADVANCED_SYSASSERT in Concurrent mode. */
+      c.late_listener = true;
     } else {
       c.why = "unknown radio type " + std::to_string(rf) + " on a Gl MAC"; return c;
     }
   } else if (c.bz) {
+    if (device == 0xE440) { /* Sc MAC: 8086:E440 (Panther Lake). The GF radio (rf_id 0x2010d000)
+                       * runs the core-100 sc-a0-gf firmware; the WH radio is not ported yet. */
+      if (mac != 0x48 || !gf) {
+        c.why = "Intel Wi-Fi 7 (8086:E440) with RF type " + std::to_string(rf) +
+                ": the WH radio is not ported yet, only the GF (AX211) variant runs";
+        return c;
+      }
+      c.firmware = "iwlwifi-sc-a0-gf-a0-100.ucode";
+      c.name = "Intel(R) Wi-Fi 6E AX211 (Panther Lake)";
+      c.tested = true; /* verified on an ASUS Zenbook 14 UX3480AA (E440, GF): AirDrop both ways */
+      c.known = true;
+      return c;
+    }
     /* 8086:A840 carries BE201 (FM) or, on subsystems 0090-009C, AX211 (GF,
      * #383). The GF radio takes the same path as on 8086:7740 below. */
     if (device == 0xA840 && !(gf && mac == 0x46)) { /* BE201: Bz (0x46) or Bz_W (0x4B) with FM */

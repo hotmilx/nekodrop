@@ -1,0 +1,47 @@
+; SPDX-License-Identifier: MIT
+; WinUSB binding for the USB Wi-Fi adapters nekodrop's radios drive over
+; libusb: the TP-Link RTL8832CU (2357:0150, C8852C die). The function driver
+; is the system WinUSB (winusb.sys) through Include/Needs of the inbox
+; winusb.inf, so this package ships no binary of its own, only this INF and
+; its catalog. Matches only the generic USB ID (no REV/interface suffix),
+; which ranks below the vendor's own driver, so adding it takes over nothing:
+; NekoDropService (or scripts\take-card.ps1) binds it explicitly. The fixed
+; DeviceInterfaceGUIDs entry is the device interface libusb's WinUSB backend
+; opens; the radio daemon reaches the adapter with libusb_open_device_with_vid_pid.
+
+[Version]
+Signature   = "$Windows NT$"
+Class       = USBDevice
+ClassGuid   = {88BAE032-5A81-49f0-BC3D-A4FF138216D6}
+Provider    = %Provider%
+CatalogFile = nekodrop_winusb.cat
+DriverVer   = 11/16/2026,0.1.0.0
+PnpLockdown = 1
+
+[Manufacturer]
+%Provider% = Models, NTamd64.10.0...19041
+
+[Models.NTamd64.10.0...19041]
+%DeviceDesc% = WinUSB_Install, USB\VID_2357&PID_0150
+
+[WinUSB_Install.NT]
+Include = winusb.inf
+Needs   = winusb.NT
+
+[WinUSB_Install.NT.HW]
+Include = winusb.inf
+Needs   = winusb.NT.HW
+AddReg  = WinUSB_HwAddReg
+
+[WinUSB_HwAddReg]
+; The device interface libusb's WinUSB backend enumerates and opens. A fixed
+; GUID (REG_MULTI_SZ), as a standard WinUSB device INF registers it.
+HKR,,DeviceInterfaceGUIDs,0x00010000,"{F1524FB8-F010-49B1-908D-EAAEF1A5261C}"
+
+[WinUSB_Install.NT.Services]
+Include = winusb.inf
+Needs   = winusb.NT.Services
+
+[Strings]
+Provider   = "winairdrop project"
+DeviceDesc = "TP-Link RTL8832CU Wi-Fi user-space radio (nekodrop WinUSB)"

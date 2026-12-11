@@ -21,9 +21,61 @@ sys.path.insert(0, sys.argv[1])
 del sys.argv[1]
 
 import engine  # noqa: E402
+import mdns  # noqa: E402
 import receiver  # noqa: E402
 import sender  # noqa: E402
 import transfer  # noqa: E402
+
+
+class MdnsLinkRecoveryTests(unittest.TestCase):
+    @staticmethod
+    def link_error(code):
+        error = OSError('interface unavailable')
+        error.winerror = code
+        return error
+
+    def test_browser_stops_io_on_dead_interface_and_recovers(self):
+        old, fresh = mock.Mock(), mock.Mock()
+        old.sendto.side_effect = self.link_error(10065)
+        fresh.recvfrom.side_effect = TimeoutError
+        clock = SimpleNamespace(now=100.0)
+        with mock.patch.object(mdns, 'open_socket', side_effect=[old, self.link_error(10049), fresh]) as opened, \
+                mock.patch.object(mdns.time, 'monotonic', side_effect=lambda: clock.now), \
+                mock.patch.object(mdns.time, 'sleep') as sleep:
+            browser = mdns.Browser('_airdrop._tcp.local', 2, own_address='fe80::1')
+            self.assertEqual(browser.poll(), {})
+            self.assertTrue(browser.link_faulted)
+            for _ in range(10):
+                self.assertEqual(browser.poll(), {})
+            sleep.assert_called_with(mdns.QUERY_PERIOD_S)
+            old.sendto.assert_called_once()
+            old.recvfrom.assert_not_called()
+            self.assertEqual(opened.call_count, 1)
+            clock.now = 101.0
+            self.assertEqual(browser.poll(), {})
+            self.assertEqual(opened.call_count, 2)
+            clock.now = 102.0
+            browser.poll()
+            self.assertEqual(opened.call_count, 2)
+            clock.now = 103.0
+            browser.poll()
+            self.assertEqual(opened.call_count, 3)
+            self.assertFalse(browser.link_faulted)
+            old.close.assert_called_once()
+            fresh.sendto.assert_called_once()
+            browser.close()
+            fresh.close.assert_called_once()
+
+    def test_announce_does_not_send_goodbye_on_faulted_route(self):
+        sock = mock.Mock()
+        sock.sendto.side_effect = self.link_error(10051)
+        with mock.patch.object(mdns, 'open_socket', return_value=sock):
+            announcer = mdns.Announcer(mock.Mock(), 2)
+            announcer.thread = mock.Mock()
+            announcer._send(b'present')
+            announcer.stop()
+        sock.sendto.assert_called_once()
+        sock.close.assert_called_once()
 
 
 class ChunkedBodyTests(unittest.TestCase):
@@ -716,6 +768,140 @@ class TimestampPreservationTests(unittest.TestCase):
             inc_on = engine.Incoming(events, SimpleNamespace(ask=False, dest=dest, preserve_timestamps=True))
             inc_on.stored(tok, stored)
             self.assertEqual(heard[-1]['times'], {'fresh.txt': {'mtime': ts}})
+
+
+class DiscoverSpeedupTests(unittest.TestCase):
+    def test_probe_fast_retries_warmup_remote_disconnect_without_ble_repulse(self):
+        import threading
+        import sender
+
+        events = mock.Mock()
+        looking = engine.Looking(events, mock.Mock(), None)
+        looking.repulse_beacon = mock.Mock(return_value=True)
+        peer = engine.Peer('fe80::1', 8770)
+        looking._peers['p1'] = peer
+        stop = threading.Event()
+        calls = [
+            sender.Unreachable('http:8770 Remote end closed connection without response'),
+            ('My iPhone', 'iPhone'),
+        ]
+
+        def fake_identity(*_args, **_kwargs):
+            nxt = calls.pop(0)
+            if isinstance(nxt, Exception):
+                raise nxt
+            return nxt
+
+        with mock.patch.object(sender, 'receiver_identity', side_effect=fake_identity):
+            looking._probe('p1', peer, 5, stop)
+
+        self.assertEqual(peer.name, 'My iPhone')
+        looking.repulse_beacon.assert_not_called()
+        events.say.assert_called_once_with('peer', id='p1', name='My iPhone', model='iPhone', address='fe80::1')
+
+    def test_probe_refused_aligns_next_probe_past_ble_repulse_gap(self):
+        import threading
+        import time
+        import sender
+
+        events = mock.Mock()
+        looking = engine.Looking(events, mock.Mock(), None)
+        looking.repulse_beacon = mock.Mock(return_value=True)
+        peer = engine.Peer('fe80::1', 8770)
+        looking._peers['p1'] = peer
+        stop = threading.Event()
+        before = time.monotonic()
+
+        with mock.patch.object(sender, 'receiver_identity',
+                               side_effect=sender.Unreachable('tcp:8770 [WinError 10061] refused')):
+            looking._probe('p1', peer, 5, stop)
+
+        looking.repulse_beacon.assert_called_once_with('refused')
+        self.assertGreaterEqual(peer.next_probe - before, engine.REPULSE_PROBE_WAIT_S - 0.1)
+
+    def test_beacon_passes_parent_pid_env(self):
+        import sender
+
+        captured = {}
+
+        class FakeProc:
+            def __init__(self, _cmd, **kwargs):
+                captured['env'] = kwargs.get('env') or {}
+                self.stdout = io.StringIO('advertising\n')
+
+            def poll(self):
+                return None
+
+            def terminate(self):
+                pass
+
+            def wait(self):
+                return 0
+
+        with mock.patch.object(sender.subprocess, 'Popen', side_effect=FakeProc):
+            with sender.Beacon(script='fake-beacon.ps1') as b:
+                self.assertTrue(b.on)
+        self.assertEqual(captured['env'].get('NEKODROP_BEACON_PARENT_PID'), str(os.getpid()))
+
+
+class OutboundFileIconTests(unittest.TestCase):
+    def test_ask_body_attaches_valid_file_icon_and_ignores_invalid(self):
+        import sender
+
+        item = sender.Outgoing('photo.jpg', 'photo.jpg', 1234, 0.0)
+        jp2 = b'\x00\x00\x00\x0cjP  \r\n\x87\n' + b'\x00' * 32
+        body = sender.ask_body('NekoPC', [item], 'TID-1', file_icon=jp2)
+        self.assertEqual(body.get('FileIcon'), jp2)
+
+        body_none = sender.ask_body('NekoPC', [item], 'TID-2')
+        self.assertNotIn('FileIcon', body_none)
+
+        body_huge = sender.ask_body('NekoPC', [item], 'TID-3', file_icon=b'\x00' * (sender.FILE_ICON_MAX_BYTES + 1))
+        self.assertNotIn('FileIcon', body_huge)
+
+    def test_engine_send_decodes_base64_icon_and_ignores_corrupt_icon(self):
+        import base64
+
+        jp2 = b'\x00\x00\x00\x0cjP  \r\n\x87\n' + b'\x01' * 32
+        eng = object.__new__(engine.Engine)
+        eng.scope = 5
+        eng.sending = mock.Mock()
+
+        eng.handle({'do': 'send', 'id': 's1', 'peer': 'fe80::1', 'files': ['a.jpg'],
+                    'icon': base64.b64encode(jp2).decode('ascii')})
+        eng.sending.start.assert_called_once_with('s1', 'fe80::1', ['a.jpg'], 5, urls=None, file_icon=jp2)
+
+        eng.sending.reset_mock()
+        eng.handle({'do': 'send', 'id': 's2', 'peer': 'fe80::1', 'files': ['a.jpg'],
+                    'icon': '!!!not-valid-base64!!!'})
+        eng.sending.start.assert_called_once_with('s2', 'fe80::1', ['a.jpg'], 5, urls=None, file_icon=None)
+
+    def test_sending_run_forwards_file_icon_to_deliver_only_when_present(self):
+        jp2 = b'\x00\x00\x00\x0cjP  \r\n\x87\n' + b'\x02' * 32
+        events = mock.Mock()
+        looking = mock.Mock()
+        looking.peer.return_value = None
+        looking.find.return_value = None
+        sending = engine.Sending(events, SimpleNamespace(name='NekoPC'), looking, context=None)
+        peer = SimpleNamespace(address='fe80::1', port=8770, name='iPhone')
+        seen_kwargs = []
+
+        def fake_deliver(address, port, scope, context, sender_name, files, watch=None, **kwargs):
+            seen_kwargs.append(dict(kwargs))
+            return engine.sender.SENT
+
+        with mock.patch.object(engine.sender, 'deliver', side_effect=fake_deliver):
+            w1 = engine.SendWatch(events, 's1', 100)
+            w1.peer_key = 'p1'
+            sending._watches['s1'] = w1
+            sending._run(w1, peer, [], 1, file_icon=jp2)
+
+            w2 = engine.SendWatch(events, 's2', 100)
+            w2.peer_key = 'p1'
+            sending._watches['s2'] = w2
+            sending._run(w2, peer, [], 1, file_icon=None)
+
+        self.assertEqual(seen_kwargs, [{'file_icon': jp2}, {}])
 
 
 if __name__ == '__main__':

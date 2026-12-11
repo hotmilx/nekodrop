@@ -41,21 +41,6 @@ jobs:
           if not m:
               sys.exit(f'CHANGELOG.md has no "## {tag} (...)" section')
           kind, body = m.group(1), m.group(2).strip() + '\n'
-          disclaimer = (
-              '> [!WARNING]\n'
-              '> **免责声明 / Disclaimer**\n'
-              '> 安装和使用 nekodrop 涉及替换或接管无线网卡驱动及系统网络组件，存在导致 Wi-Fi 异常、驱动冲突或其他系统问题的风险。'
-              '**强烈建议在安装或升级前先创建 Windows 系统还原点**（开始菜单搜索「创建还原点」→ 为系统盘启用保护 → 点击「创建」），并妥善备份重要数据。'
-              '本软件按「现状」提供，不作任何明示或暗示担保，因安装或使用本软件产生的风险及损失需自行承担。\n'
-              '>\n'
-              '> Installing or using nekodrop replaces or takes over your Wi-Fi card driver and system networking components, '
-              'which carries a risk of Wi-Fi issues, driver conflicts, or other system problems. '
-              '**It is strongly recommended to create a Windows System Restore Point before installing or upgrading** '
-              '(Start menu → "Create a restore point" → enable protection for your system drive → "Create") and back up important data. '
-              'This software is provided "as is", without warranty of any kind; you use it at your own risk.\n\n'
-          )
-          if '免责声明 / Disclaimer' not in body:
-              body = disclaimer + body
           stable = kind.lower().startswith('stable')
           test = next((k for k in ('alpha', 'beta') if kind.lower().startswith(k)), None)
           pathlib.Path('notes.md').write_text(body, encoding='utf-8')

@@ -37,6 +37,9 @@ Get-ChildItem "$repo\third_party\firmware" -Filter 'iwlwifi-bz-*.ucode' -ErrorAc
   Copy-Item -Destination $fwDest -Force
 Get-ChildItem "$repo\third_party\firmware" -Filter 'iwlwifi-bz-*.pnvm' -ErrorAction SilentlyContinue |
   Copy-Item -Destination $fwDest -Force
+# Sc-a0-gf (AX211/BE211 on Panther Lake, 8086:E440): core-100 GF firmware from linux-firmware.
+Get-ChildItem "$repo\third_party\firmware" -Filter 'iwlwifi-sc-*.ucode' -ErrorAction SilentlyContinue |
+  Copy-Item -Destination $fwDest -Force
 # Ma-gf (AX211 on Meteor Lake, 8086:7E40): from linux-firmware too.
 Get-ChildItem "$repo\third_party\firmware" -Filter 'iwlwifi-ma-*' -ErrorAction SilentlyContinue |
   Copy-Item -Destination $fwDest -Force

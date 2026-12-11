@@ -16,6 +16,9 @@ public static class StationTap
     static readonly string[] Names = ["nekodrop", "nekodrop-tap", "nekodrop-tap-backup"];
     const string NetworkClass = "{4D36E972-E325-11CE-BFC1-08002BE10318}";
 
+    public static bool IsKnownName(string? name) =>
+        !string.IsNullOrEmpty(name) && Names.Any(n => n.Equals(name, StringComparison.OrdinalIgnoreCase));
+
     public static bool HasIpv4Gateway(Guid id) => FindWithIpv4Gateway(id) != null;
 
     public static NetworkInterface? FindWithIpv4Gateway(Guid id)

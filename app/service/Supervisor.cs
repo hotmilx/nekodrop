@@ -211,19 +211,29 @@ public sealed partial class Supervisor : IDisposable
                     _ = Task.Run(() => WlanWake.Sync(Say, target.InstanceId, TimeSpan.FromSeconds(30), _cts.Token));
             }
         }
+        RegisterPowerNotification();
         _ = Task.Run(() => Watchdog(_cts.Token));
     }
 
     DateTime _quickReleaseAt = DateTime.MinValue;
     readonly PassiveWakeGate _passiveWake = new();
 
+    // The watchdog owns an active recovery. Opening the window or receiving a
+    // Bluetooth wake must not restart its attempt counter.
+    internal static bool WakeCanStart(bool retry, bool retryHold, bool stopping, bool recovering, bool backoff) =>
+        !stopping && (retry || (!retryHold && !recovering && !backoff));
+
     /// <summary>The client wants AirDrop now (opened the window, a phone nearby is sharing).</summary>
     public void Wake(bool retry = false, bool fromBle = false)
     {
         lock (_lock)
         {
-            if (_cfg.PausedAfterQuit || (_holdFirmwareRetry && !retry)) return;
+            if (_cfg.PausedAfterQuit || _cfg.Mode == NetMode.Off) return;
             var now = DateTime.UtcNow;
+            var stopping = _stoppingEpoch == _wifiEpoch && _quitHandBackEpoch != _wifiEpoch;
+            var watchdogRecovering = _wanted && State == RadioState.Error;
+            var backoff = (_retryAt != DateTime.MinValue && now < _retryAt) || now < _dmaHoldUntil;
+            if (!WakeCanStart(retry, _holdFirmwareRetry, stopping, watchdogRecovering, backoff)) return;
             if (fromBle && !retry)
             {
                 var recovering = _stoppingEpoch == _wifiEpoch ||
@@ -234,12 +244,6 @@ public sealed partial class Supervisor : IDisposable
             // A passive advertisement can request a radio session. Repeated
             // advertisements during that session are not AirDrop activity.
             if (!fromBle) _lastUse = now;
-            /* Out of DMA memory (#94): a wake-up (a phone sharing nearby, every second
-             * or so) restarted the radio at once and reset the back-off, so it retried
-             * several times a second, each try locking gigabytes of pages to look for
-             * low ones. The watchdog restarts when the back-off is over. */
-            if (!retry && ((_retryAt != DateTime.MinValue && now < _retryAt) || now < _dmaHoldUntil))
-                return;
             if (!fromBle) _quickReleaseAt = DateTime.MinValue;
             // Start and a watchdog hand-back share the same state lock.
             Start(fromBle ? "woken by BLE" : "woken by the client", wake: true);
@@ -471,6 +475,7 @@ public sealed partial class Supervisor : IDisposable
             giveBack |= _cfg.PausedAfterQuit || _quitHandBackEpoch == _wifiEpoch || _stationRetained || _stationModeEpoch == _wifiEpoch;
             _cts.Cancel();
         }
+        UnregisterPowerNotification();
         Stop(why, giveBack);
         FlushLogs();
     }

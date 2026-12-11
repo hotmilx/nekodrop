@@ -118,11 +118,29 @@ internal static class QuickShareSelfTest
                 throw new OperationCanceledException(dialCt);
             });
 
+            using (var unauth = new TcpClient())
+            {
+                await unauth.ConnectAsync(IPAddress.Loopback, btProxy.ProxyPort, ct);
+                var stream = unauth.GetStream();
+                await stream.WriteAsync("CONNECT 60:B4:A2:04:7F:4D\n"u8.ToArray(), ct);
+                using var reader = new StreamReader(stream, Encoding.ASCII, false, 64, leaveOpen: true);
+                Check(await reader.ReadLineAsync(ct) == "ERR unauthorized", "outbound RFCOMM proxy rejected missing token");
+            }
+            using (var badTok = new TcpClient())
+            {
+                await badTok.ConnectAsync(IPAddress.Loopback, btProxy.ProxyPort, ct);
+                var stream = badTok.GetStream();
+                await stream.WriteAsync("CONNECT 60:B4:A2:04:7F:4D wrong-token\n"u8.ToArray(), ct);
+                using var reader = new StreamReader(stream, Encoding.ASCII, false, 64, leaveOpen: true);
+                Check(await reader.ReadLineAsync(ct) == "ERR unauthorized", "outbound RFCOMM proxy rejected wrong token");
+            }
+            Check(Volatile.Read(ref dialCall) == 0, "unauthorized RFCOMM proxy clients never triggered a Bluetooth dial");
+
             using (var client = new TcpClient())
             {
                 await client.ConnectAsync(IPAddress.Loopback, btProxy.ProxyPort, ct);
                 var stream = client.GetStream();
-                await stream.WriteAsync("CONNECT 60:B4:A2:04:7F:4D\n"u8.ToArray(), ct);
+                await stream.WriteAsync(Encoding.ASCII.GetBytes($"CONNECT 60:B4:A2:04:7F:4D {btProxy.ProxyToken}\n"), ct);
                 using var reader = new StreamReader(stream, Encoding.ASCII, false, 64, leaveOpen: true);
                 Check(await reader.ReadLineAsync(ct) == "OK", "outbound RFCOMM proxy returned OK");
                 await acceptedSignal.WaitAsync(ct);
@@ -157,7 +175,8 @@ internal static class QuickShareSelfTest
             using (var abortedClient = new TcpClient())
             {
                 await abortedClient.ConnectAsync(IPAddress.Loopback, btProxy.ProxyPort, ct);
-                await abortedClient.GetStream().WriteAsync("CONNECT 60:B4:A2:04:7F:4D\n"u8.ToArray(), ct);
+                await abortedClient.GetStream().WriteAsync(
+                    Encoding.ASCII.GetBytes($"CONNECT 60:B4:A2:04:7F:4D {btProxy.ProxyToken}\n"), ct);
             }
             await dialAborted.WaitAsync(ct);
             Console.WriteLine("PASS outbound RFCOMM proxy bidirectional pump and client-abort cancellation");
@@ -176,6 +195,8 @@ internal static class QuickShareSelfTest
         {
             var arguments = start.ArgumentList.ToList();
             Check(!arguments.Contains("--hotspot-proxy"), "stage 1 does not pass --hotspot-proxy");
+            Check(!string.IsNullOrEmpty(start.Environment["NEKODROP_QUICKSHARE_BT_TOKEN"]),
+                "worker launch passes BT proxy session token via environment");
             int addressArg = arguments.IndexOf("--address");
             launches.Enqueue(addressArg < 0 ? null : arguments[addressArg + 1]);
             if (Interlocked.Increment(ref attempts) == 3) throw new IOException("fixture launch failure");

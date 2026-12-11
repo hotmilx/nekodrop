@@ -157,6 +157,11 @@ internal static class DeviceRosterSelfTest
         Check(devices.Count == 1 && devices[0].ForAsk && devices[0].Protocol == XiaomiShareEngine.Protocol &&
               ReferenceEquals(devices[0].Ask, request) && Relay.ProtocolOf("xlyra:abc") == RelayEnd.Xiaomi,
               "a native Xiaomi Lyra request was not put on a Xiaomi protocol row");
+        var lyraPeer = Peer("mlx:192.0.2.26:5000", "Native Xiaomi phone", XiaomiLyraShareEngine.ProtocolName, "192.0.2.26");
+        devices.Add(lyraPeer);
+        DeviceRoster.Adopt(devices, lyraPeer);
+        Check(devices.Count == 1 && ReferenceEquals(lyraPeer.Ask, request) && !lyraPeer.ForAsk,
+              "a discovered xiaomi-lyra peer did not adopt its pending xlyra request");
 
         var mac = new Device { Id = "m", Name = "PC", Model = "MacBookPro18,3" };
         var phone = new Device { Id = "p", Name = "Phone", Model = "LocalSend · Xiaomi" };

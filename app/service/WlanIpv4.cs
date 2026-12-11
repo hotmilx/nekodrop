@@ -60,13 +60,13 @@ static class WlanIpv4
                 now = (true, live.Addresses, live.Masks, live.Gateways, now.Dns);
             if (!now.Static && now.Dns.Length == 0)
             {
+                ServiceConfig.RejectReparsePoint(File);
                 if (System.IO.File.Exists(File)) { System.IO.File.Delete(File); say("Wi-Fi: Windows' Wi-Fi is on DHCP now; no static IPv4 to keep"); }
                 else say("Wi-Fi: Windows' Wi-Fi uses DHCP; no static IPv4 to keep");
                 return;
             }
-            Directory.CreateDirectory(ServiceConfig.Folder);
             var setup = new Setup(now.Addresses, now.Masks, now.Gateways, now.Dns);
-            System.IO.File.WriteAllText(File, JsonSerializer.Serialize(setup));
+            ServiceConfig.WriteSecureAtomic(File, JsonSerializer.SerializeToUtf8Bytes(setup));
             say($"Wi-Fi: keeping Windows' static IPv4 setup ({(now.Static ? $"{now.Addresses.Length} address(es)" : "DHCP address")}, {now.Dns.Length} DNS server(s))");
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException or JsonException)
@@ -84,6 +84,7 @@ static class WlanIpv4
         Setup? setup;
         try
         {
+            ServiceConfig.RejectReparsePoint(File);
             if (!System.IO.File.Exists(File)) return;
             setup = JsonSerializer.Deserialize<Setup>(System.IO.File.ReadAllText(File));
         }
@@ -106,7 +107,7 @@ static class WlanIpv4
             var deadline = DateTime.UtcNow + wait;
             NetworkInterface? nic;
             while ((nic = Find(interfaceId)) is null && DateTime.UtcNow < deadline && !token.IsCancellationRequested)
-                Thread.Sleep(500);
+                token.WaitHandle.WaitOne(500);
             if (nic is null) { say("Wi-Fi: the Wi-Fi interface is not up; static IPv4 not set again"); return; }
             var name = nic.Name;
             say(Apply(say, name, setup) ? $"Wi-Fi: set Windows' static IPv4 setup again on \"{name}\"" : "Wi-Fi: setting the static IPv4 setup again failed in part");
@@ -157,6 +158,7 @@ static class WlanIpv4
             var tap = Find(tapId);
             if (tap is null) return;
             Setup? setup = null;
+            ServiceConfig.RejectReparsePoint(File);
             if (System.IO.File.Exists(File))
                 setup = JsonSerializer.Deserialize<Setup>(System.IO.File.ReadAllText(File));
             // DNS servers that did not answer on this adapter (StationDns: a VPN's, copied
@@ -173,18 +175,19 @@ static class WlanIpv4
                         if ((setup.Addresses.Length == 0 || now.Addresses.SequenceEqual(setup.Addresses)) &&
                             (setup.Dns.Length == 0 || now.Dns.SequenceEqual(setup.Dns)))
                         {
-                            System.IO.File.WriteAllText(TapMarker, tapId.ToString());
+                            ServiceConfig.WriteSecureAtomic(TapMarker, System.Text.Encoding.UTF8.GetBytes(tapId.ToString()));
                             return;
                         }
                     }
                 }
                 var ok = Apply(say, tap.Name, setup);
-                System.IO.File.WriteAllText(TapMarker, tapId.ToString());
+                ServiceConfig.WriteSecureAtomic(TapMarker, System.Text.Encoding.UTF8.GetBytes(tapId.ToString()));
                 say(ok ? $"Wi-Fi: \"{tap.Name}\" uses Windows' static IPv4 setup" : $"Wi-Fi: setting the static IPv4 setup on \"{tap.Name}\" failed in part");
             }
             else if (System.IO.File.Exists(TapMarker))
             {
                 // Set static by nekodrop earlier, and Windows' Wi-Fi is on DHCP now.
+                ServiceConfig.RejectReparsePoint(TapMarker);
                 var ok = Netsh(say, ["interface", "ipv4", "set", "address", $"name={tap.Name}", "source=dhcp"]) &
                          Netsh(say, ["interface", "ipv4", "set", "dnsservers", $"name={tap.Name}", "source=dhcp"]);
                 System.IO.File.Delete(TapMarker);

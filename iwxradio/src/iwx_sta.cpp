@@ -458,11 +458,10 @@ bool IwxDevice::sta_associated(uint16_t aid, uint8_t dtim_period) {
       if (!err && late_listener()) _sta_assoc = true;
     }
     if (!err) err = mld_sta_cfg_ap(true);
-    if (!err && ax203_card()) {
-      /* AX203 only (PR #95, measured there): power save for the station: the firmware dozes between the access
-       * point's beacons instead of dwelling on its channel, which otherwise
-       * cuts AWDL A-MPDU bursts (Concurrent mode: iPhone uploads stalled at
-       * a few KB/s while the station was associated). */
+    if (!err && (ax203_card() || late_listener())) {
+      /* AX203 / BE200 / BE201: power save for the station: the firmware dozes
+       * between the access point's beacons instead of dwelling on its channel,
+       * which otherwise cuts AWDL bursts in Concurrent mode. */
       iwx_mac_power_cmd pm{};
       pm.id_and_color = htole32(IWX_FW_CMD_ID_AND_COLOR(kStaMac, 0));
       pm.flags = htole16(IWX_POWER_FLAGS_POWER_SAVE_ENA_MSK |
@@ -573,9 +572,41 @@ bool IwxDevice::sta_pause(bool pause) {
   if (pause == _sta_paused) return true;
   if (!use_mld() || !_sta_assoc || !_sta_link_added || _fw_error) return false;
   if (!nic_lock()) return false;
-  if (!pause && late_listener() && !listener_suspend("station resume")) {
+  if (late_listener()) {
+    /* FM radio (BE200/BE201): cycling LINK_CONFIG triggers the firmware rejoin
+     * crash (docs/BE200.md). Instead, mute host TX and tighten MAC Power Save
+     * timeouts to 0 during active AWDL transfers, then restore on resume. */
+    int err = 0;
+    if (pause) {
+      iwx_tx_path_flush_cmd f{};
+      f.sta_id = htole32(IWX_STATION_ID);
+      f.tid_mask = htole16(0xffff);
+      if (const int e = send_cmd(IWX_TXPATH_FLUSH, &f, sizeof(f), false, nullptr))
+        _log("station: could not flush before PM yield (" + std::to_string(e) + ")");
+      iwx_mac_power_cmd pm{};
+      pm.id_and_color = htole32(IWX_FW_CMD_ID_AND_COLOR(kStaMac, 0));
+      pm.flags = htole16(IWX_POWER_FLAGS_POWER_SAVE_ENA_MSK |
+                         IWX_POWER_FLAGS_POWER_MANAGEMENT_ENA_MSK);
+      pm.keep_alive_seconds = htole16(25);
+      pm.rx_data_timeout = 0;
+      pm.tx_data_timeout = 0;
+      err = send_cmd(IWX_MAC_PM_POWER_TABLE, &pm, sizeof(pm), false, nullptr);
+      if (!err) _sta_paused = true;
+    } else {
+      iwx_mac_power_cmd pm{};
+      pm.id_and_color = htole32(IWX_FW_CMD_ID_AND_COLOR(kStaMac, 0));
+      pm.flags = htole16(IWX_POWER_FLAGS_POWER_SAVE_ENA_MSK |
+                         IWX_POWER_FLAGS_POWER_MANAGEMENT_ENA_MSK);
+      pm.keep_alive_seconds = htole16(25);
+      pm.rx_data_timeout = htole32(50000);
+      pm.tx_data_timeout = htole32(50000);
+      err = send_cmd(IWX_MAC_PM_POWER_TABLE, &pm, sizeof(pm), false, nullptr);
+      _sta_paused = false;
+    }
     nic_unlock();
-    return false;
+    if (err)
+      _log(std::string("station: PM ") + (pause ? "yield" : "resume") + " refused (" + std::to_string(err) + ")");
+    return !err;
   }
   int err = 0;
   if (pause) {
@@ -1076,7 +1107,7 @@ void IwxDevice::sta_leave() {
         if (const int e = disable_queue(IWX_STATION_ID, 0))
           _log("station: MLD could not disable TX agg queue (" + std::to_string(e) + ")");
       }
-      if (_sta_sta_added && !_fw_error && ax203_card()) {
+      if (_sta_sta_added && !_fw_error && (ax203_card() || late_listener())) {
         /* Back to continuous awake before the station goes. */
         iwx_device_power_cmd pw{};
         pw.flags = 0;

@@ -218,6 +218,9 @@ public sealed partial class App
         else if (d.Stale && !d.Busy) d.Status = L.T("dev.staleWaiting");
     }
 
+    readonly HashSet<string> _preparingAirDropSends = new(StringComparer.Ordinal);
+    readonly HashSet<string> _cancelledBeforeSend = new(StringComparer.Ordinal);
+
     /// <summary>Cancels the active send or receive on a device across AirDrop, MTA, and LocalSend.</summary>
     public void CancelTransfer(Device d)
     {
@@ -230,6 +233,12 @@ public sealed partial class App
         foreach (var (sendId, info) in _sendInfo)
         {
             if (info.DeviceId != d.Id) continue;
+            if (_preparingAirDropSends.Contains(sendId))
+            {
+                _cancelledBeforeSend.Add(sendId);
+                OnEngine(new() { ["event"] = "send", ["id"] = sendId, ["state"] = "cancelled" });
+                break;
+            }
             if (!Protocols.CancelSend(d.Id, sendId)) Engine.Cancel(sendId);
             break;
         }
@@ -306,7 +315,29 @@ public sealed partial class App
             if (!Engine.SendUrls(id, d.Id, payload))
                 OnEngine(new() { ["event"] = "send", ["id"] = id, ["state"] = "failed", ["reason"] = "AirDrop engine unavailable" });
         }
+        else if (payload.Any(MediaHelper.IsImage))
+        {
+            _ = SendAirDropFilesWithIconAsync(id, d.Id, payload);
+        }
         else if (!Engine.SendFiles(id, d.Id, payload))
+            OnEngine(new() { ["event"] = "send", ["id"] = id, ["state"] = "failed", ["reason"] = "AirDrop engine unavailable" });
+    }
+
+    async Task SendAirDropFilesWithIconAsync(string id, string peerId, List<string> payload)
+    {
+        _preparingAirDropSends.Add(id);
+        byte[]? icon = null;
+        try
+        {
+            icon = await Task.Run(() => MediaHelper.TryBuildAirDropFileIcon(payload));
+        }
+        finally
+        {
+            _preparingAirDropSends.Remove(id);
+        }
+        if (_cancelledBeforeSend.Remove(id) || !_sendInfo.ContainsKey(id))
+            return;
+        if (!Engine.SendFiles(id, peerId, payload, icon))
             OnEngine(new() { ["event"] = "send", ["id"] = id, ["state"] = "failed", ["reason"] = "AirDrop engine unavailable" });
     }
 

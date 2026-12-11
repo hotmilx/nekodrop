@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -7,30 +8,145 @@ namespace NekoDrop.Service;
 
 public sealed partial class Supervisor
 {
+    const uint DeviceNotifyCallback = 2;
+    const uint PbtApmResumeAutomatic = 0x0012;
+
+    [UnmanagedFunctionPointer(CallingConvention.Winapi)]
+    delegate uint DeviceNotifyCallbackRoutine(IntPtr context, uint type, IntPtr setting);
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct DeviceNotifySubscribeParameters
+    {
+        public IntPtr Callback;
+        public IntPtr Context;
+    }
+
+    [DllImport("powrprof.dll")]
+    static extern uint PowerRegisterSuspendResumeNotification(
+        uint flags,
+        [In] ref DeviceNotifySubscribeParameters recipient,
+        out IntPtr registrationHandle);
+
+    [DllImport("powrprof.dll")]
+    static extern uint PowerUnregisterSuspendResumeNotification(IntPtr registrationHandle);
+
+    readonly object _powerLock = new();
+    readonly SemaphoreSlim _wakeSignal = new(0, 1);
+    DeviceNotifyCallbackRoutine? _powerCallback;
+    IntPtr _powerNotifyHandle;
+    long _powerResumeTicks;
+
+    void RegisterPowerNotification()
+    {
+        lock (_powerLock)
+        {
+            if (_cts.IsCancellationRequested || _powerNotifyHandle != IntPtr.Zero) return;
+            var callback = new DeviceNotifyCallbackRoutine(OnPowerEvent);
+            _powerCallback = callback;
+            var parameters = new DeviceNotifySubscribeParameters
+            {
+                Callback = Marshal.GetFunctionPointerForDelegate(callback),
+                Context = IntPtr.Zero,
+            };
+            try
+            {
+                var rc = PowerRegisterSuspendResumeNotification(DeviceNotifyCallback, ref parameters, out var handle);
+                if (rc != 0)
+                {
+                    _powerCallback = null;
+                    Say($"power: could not register suspend/resume notification (error {rc}); using watchdog fallback");
+                    return;
+                }
+                _powerNotifyHandle = handle;
+            }
+            catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException)
+            {
+                _powerCallback = null;
+                Say($"power: could not register suspend/resume notification ({e.Message}); using watchdog fallback");
+            }
+        }
+    }
+
+    void UnregisterPowerNotification()
+    {
+        lock (_powerLock)
+        {
+            var handle = _powerNotifyHandle;
+            _powerNotifyHandle = IntPtr.Zero;
+            if (handle != IntPtr.Zero)
+            {
+                try { PowerUnregisterSuspendResumeNotification(handle); }
+                catch (Exception e) { Say("power: could not unregister suspend/resume notification: " + e.Message); }
+            }
+            _powerCallback = null;
+        }
+    }
+
+    uint OnPowerEvent(IntPtr context, uint type, IntPtr setting)
+    {
+        if (type == PbtApmResumeAutomatic)
+        {
+            Volatile.Write(ref _powerResumeTicks, DateTime.UtcNow.Ticks);
+            if (_wakeSignal.CurrentCount == 0)
+            {
+                try { _wakeSignal.Release(); }
+                catch (SemaphoreFullException) { }
+            }
+        }
+        return 0;
+    }
 
     async Task Watchdog(CancellationToken ct)
     {
+        try { await WatchdogLoop(ct); }
+        finally { UnregisterPowerNotification(); }
+    }
+
+    async Task WatchdogLoop(CancellationToken ct)
+    {
         var lastRound = DateTime.UtcNow;
+        var lastWakeHandledAt = DateTime.MinValue;
         bool wakePending = false;
         var wakeSince = DateTime.MinValue;
         int wakeGen = -1;
         while (!ct.IsCancellationRequested)
         {
-            await Task.Delay(2000, ct).ContinueWith(_ => { });
-            // A 2 s wait that took far longer: Windows slept. Keep wakePending
-            // sticky only while _launchGate is busy, and drop it if a fresh
-            // post-wake launch has already started so a radio in Starting after
-            // resume is never restarted a second time.
+            try { await _wakeSignal.WaitAsync(2000, ct); }
+            catch (OperationCanceledException) { break; }
+            // A 2 s wait that took far longer (fallback) or an OS resume notification:
+            // Windows slept. Keep wakePending sticky only while _launchGate is busy,
+            // and drop it if a fresh post-wake launch has already started so a radio
+            // in Starting after resume is never restarted a second time.
             var roundNow = DateTime.UtcNow;
-            if (roundNow - lastRound > TimeSpan.FromSeconds(30))
+            var powerResumeTicks = Interlocked.Exchange(ref _powerResumeTicks, 0);
+            DateTime? wakeMark = null;
+            if (powerResumeTicks != 0)
+            {
+                var resumeAt = new DateTime(powerResumeTicks, DateTimeKind.Utc);
+                if (resumeAt - lastWakeHandledAt > TimeSpan.FromSeconds(5)) wakeMark = resumeAt;
+            }
+            if (wakeMark is null && roundNow - lastRound > TimeSpan.FromSeconds(30) &&
+                roundNow - lastWakeHandledAt > TimeSpan.FromSeconds(5))
+                wakeMark = lastRound;
+            if (wakeMark is DateTime wakeBoundary)
             {
                 DateTime startedAt;
                 int gen;
-                lock (_lock) { startedAt = _startedAt; gen = _launchGen; }
-                if (startedAt <= lastRound)
+                RadioState state;
+                bool wanted, cardOffBus;
+                lock (_lock)
+                {
+                    startedAt = _startedAt;
+                    gen = _launchGen;
+                    state = State;
+                    wanted = _wanted;
+                    cardOffBus = _cfg.CardOffBus;
+                }
+                // Discard wake notifications while off/idle (except #338 off-bus recovery check).
+                if (((wanted && state != RadioState.Off) || (!wanted && cardOffBus)) && startedAt <= wakeBoundary)
                 {
                     wakePending = true;
-                    wakeSince = lastRound;
+                    wakeSince = wakeBoundary;
                     wakeGen = gen;
                 }
             }
@@ -38,7 +154,10 @@ public sealed partial class Supervisor
             if (wakePending)
             {
                 lock (_lock)
-                    if (_launchGen != wakeGen || (_startedAt != DateTime.MaxValue && _startedAt > wakeSince))
+                    if ((!_wanted && !_cfg.CardOffBus) ||
+                        (_wanted && State == RadioState.Off) ||
+                        _launchGen != wakeGen ||
+                        (_startedAt != DateTime.MaxValue && _startedAt > wakeSince))
                         wakePending = false;
             }
             if (!_wanted)
@@ -78,7 +197,9 @@ public sealed partial class Supervisor
                 Say("Windows woke from sleep; restarting the radio");
                 _restarts = 0;
                 lock (_lock) { _probeFails = 0; _rejoinAsked = false; }
+                lastWakeHandledAt = DateTime.UtcNow;
                 Relaunch(_channel == 0 ? _cfg.StartChannel : _channel);
+                lastRound = DateTime.UtcNow;
                 continue;
             }
             // Snapshots: Relaunch swaps the processes on another thread (Codex review #11).

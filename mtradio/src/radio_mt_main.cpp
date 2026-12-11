@@ -2857,6 +2857,10 @@ int main(int argc, char **argv) {
       char line[128];
       while (!g_stop && std::fgets(line, sizeof(line), stdin)) {
         line[std::strcspn(line, "\r\n")] = 0;
+        if (std::strcmp(line, "quit") == 0) {
+          g_stop = true;
+          break;
+        }
         if (std::strcmp(line, "panel-open") == 0 || std::strcmp(line, "panel-closed") == 0) {
           g_panel_open.store(std::strcmp(line, "panel-open") == 0, std::memory_order_relaxed);
           continue;

@@ -35,7 +35,7 @@ public sealed class Mt7902Chip : IChipModule
     public ChipKind Kind => ChipKind.Mt7902;
     public RadioVendor Vendor => RadioVendor.MediaTek;
     public string ExeName => "nekodrop-radio-mt.exe";
-    public ChipTraits Traits { get; } = new() { SingleStream = true };
+    public ChipTraits Traits { get; } = new() { Stop = RadioStop.Quit, SingleStream = true };
     public RadioOptions Supported(AdapterProfile profile) => MediaTekBackend.Options(profile);
 }
 
@@ -50,7 +50,7 @@ public sealed class Mt7925Chip : IChipModule
     public string ExeName => "nekodrop-radio-mt.exe";
     public ChipTraits Traits { get; } = new()
     {
-        PanelHints = true, RestoreDriverOnFailedStart = true, PassiveChannelFallback = false,
+        Stop = RadioStop.Quit, PanelHints = true, RestoreDriverOnFailedStart = true, PassiveChannelFallback = false,
         ReportsFirmwareMac = true, LiveStationModeSwitch = true,
     };
     public RadioOptions Supported(AdapterProfile profile) => MediaTekBackend.Options(profile);
@@ -92,7 +92,7 @@ public sealed class Mt7927Chip : IChipModule
     public string ExeName => "nekodrop-radio-mt.exe";
     public ChipTraits Traits { get; } = new()
     {
-        PanelHints = true, RestoreDriverOnFailedStart = true, PassiveChannelFallback = false, ReportsFirmwareMac = true,
+        Stop = RadioStop.Quit, PanelHints = true, RestoreDriverOnFailedStart = true, PassiveChannelFallback = false, ReportsFirmwareMac = true,
     };
     public RadioOptions Supported(AdapterProfile profile) => MediaTekBackend.Options(profile);
     public int ChannelFor(int channel, string? country) => Mt7925Chip.SocialChannelFor(channel, country);

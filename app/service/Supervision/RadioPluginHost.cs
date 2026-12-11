@@ -129,7 +129,7 @@ public static class RadioPluginHost
         get
         {
             lock (Gate)
-                return _loaded.Any(p => p.Profiles.Any(a => a.Bus == RadioBusKind.Usb));
+                return _loaded.Any(p => p.Profiles.Any(a => a.Bus == CardCatalog.UsbBus));
         }
     }
 
@@ -282,9 +282,11 @@ public static class RadioPluginHost
                         VendorProviderPatterns: adapter.VendorProviderPatterns,
                         Active: true,
                         RadioFamily: adapter.RadioFamily,
-                        Bus: adapter.Bus,
                         PluginModule: module,
-                        PluginMatch: adapter);
+                        PluginMatch: adapter)
+                    {
+                        Bus = adapter.Bus == RadioBusKind.Usb ? CardCatalog.UsbBus : CardCatalog.PciBus,
+                    };
                     profiles.Add(profile);
                 }
 

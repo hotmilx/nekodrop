@@ -192,7 +192,7 @@ struct iwx_he_pkt_ext_v2 {
 
 /* First of the AWDL peers' station entries on the listener's link (0 and 1
  * are taken by the monitor station and the AP beside the listener). */
-#define IWX_BZ_PEER_STA_ID                              2u
+#define IWX_BZ_PEER_STA_ID                              4u
 
 /* STA_CMD_API_S_VER_1 (96 bytes) */
 struct iwx_sta_cfg_cmd_v1 {

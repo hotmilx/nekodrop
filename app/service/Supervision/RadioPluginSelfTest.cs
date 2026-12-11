@@ -119,7 +119,7 @@ internal static class RadioPluginSelfTest
             {
                 RadioPluginHost.SetLoadedForTest(devLoaded);
                 var usbProfile = CardCatalog.MatchActive(@"USB\VID_0E8D&PID_7961\0001");
-                Check(usbProfile is { Bus: RadioBusKind.Usb, FamilyName: "MT7921AU (USB)" },
+                Check(usbProfile is { Bus: CardCatalog.UsbBus, FamilyName: "MT7921AU (USB)" },
                       "CardCatalog.MatchActive resolves plugin USB adapter");
                 if (usbProfile is not null)
                 {

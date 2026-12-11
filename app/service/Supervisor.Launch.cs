@@ -461,8 +461,8 @@ public sealed partial class Supervisor
         _profile = card.Profile;
         _cardLabel = $"{card.Profile.VendorName} {card.Profile.FamilyName}";
         _caps = card.Profile.Capabilities;
-        if (card.Profile.Bus == RadioBusKind.Usb && string.IsNullOrEmpty(card.Profile.ProxyInfName)) return;
-        if (card.Started && Card.TakenByProxy(card)) return;
+        if (card.Profile.Bus == CardCatalog.UsbBus && string.IsNullOrEmpty(card.Profile.ProxyInfName)) return;
+        if (card.Started && Card.TakenByOurProxy(card)) return;
         // Only the vendor's INF is the one to give the card back to, never the proxy's (issue #12).
         // Not checked against the vendor's provider names: OEM repackages of
         // Intel's driver carry other names, and refusing them would leave the

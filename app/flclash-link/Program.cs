@@ -17,8 +17,7 @@ internal static class Program
         if (args is ["--disable"])
         {
             using var run = Registry.CurrentUser.OpenSubKey(RunKey, writable: true);
-            if (run?.GetValue(RunName) is null) return 0;
-            run.DeleteValue(RunName, throwOnMissingValue: false);
+            run?.DeleteValue(RunName, throwOnMissingValue: false);
             return await Stop(name);
         }
         if (args is ["--enable"])

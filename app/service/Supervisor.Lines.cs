@@ -37,20 +37,23 @@ public sealed partial class Supervisor
         Say("awdld: " + line);
         var m = AwdldRxData.Match(line);
         var u = AwdldUnicastRx.Match(line);
-        bool unicastKnown = u.Success && long.TryParse(u.Groups[1].Value, out var unicast) && SetUnicast(unicast);
-        if (m.Success && long.TryParse(m.Groups[1].Value, out var data))
+        lock (_lock)
         {
-            if (_awdldRxData >= 0 && data > _awdldRxData)
+            bool unicastKnown = u.Success && long.TryParse(u.Groups[1].Value, out var unicast) && SetUnicastLocked(unicast);
+            if (m.Success && long.TryParse(m.Groups[1].Value, out var data))
             {
-                _lastData = DateTime.UtcNow;
-                if (!unicastKnown) _lastUse = DateTime.UtcNow;
+                if (_awdldRxData >= 0 && data > _awdldRxData)
+                {
+                    _lastData = DateTime.UtcNow;
+                    if (!unicastKnown) _lastUse = DateTime.UtcNow;
+                }
+                _awdldRxData = data;
             }
-            _awdldRxData = data;
         }
     }
 
-    /// <summary>Takes awdld's unicast count, refreshing the last use when it moved.</summary>
-    bool SetUnicast(long unicast)
+    /// <summary>Takes awdld's unicast count, refreshing the last use when it moved (caller holds _lock).</summary>
+    bool SetUnicastLocked(long unicast)
     {
         if (_awdldUnicastRx >= 0 && unicast > _awdldUnicastRx) _lastUse = DateTime.UtcNow;
         _awdldUnicastRx = unicast;
@@ -231,7 +234,6 @@ public sealed partial class Supervisor
             }
             if (restartOn != 0) _ = Task.Run(() => Relaunch(restartOn));
         }
-
         if (stats.RxToUs is not null || stats.RxAwdl is not null)
         {
             lock (_lock)

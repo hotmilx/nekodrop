@@ -78,6 +78,7 @@ internal sealed class QuickShareBluetooth : IDisposable
     BluetoothLEAdvertisementWatcher? _watcher;
 
     public int ProxyPort { get; }
+    public string ProxyToken { get; } = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
 
     public QuickShareBluetooth(
         Action<BlePeer> onPeer,
@@ -101,6 +102,13 @@ internal sealed class QuickShareBluetooth : IDisposable
 
     static string FormatMac(ulong addr) =>
         $"{(addr >> 40) & 0xFF:X2}:{(addr >> 32) & 0xFF:X2}:{(addr >> 24) & 0xFF:X2}:{(addr >> 16) & 0xFF:X2}:{(addr >> 8) & 0xFF:X2}:{addr & 0xFF:X2}";
+
+    static bool ConstantTimeEquals(string actual, string expected)
+    {
+        var a = Encoding.UTF8.GetBytes(actual);
+        var b = Encoding.UTF8.GetBytes(expected);
+        return a.Length == b.Length && CryptographicOperations.FixedTimeEquals(a, b);
+    }
 
     static bool TryParseMac(string text, out ulong addr)
     {
@@ -500,7 +508,8 @@ internal sealed class QuickShareBluetooth : IDisposable
             await tcp.ConnectAsync(IPAddress.Loopback, pyPort, _lifetime);
             var net = tcp.GetStream();
             phase = "worker bridge header";
-            var hdr = Encoding.UTF8.GetBytes($"{{\"bt_mac\":\"{(remoteMac == "unknown" ? "" : remoteMac)}\"}}\n");
+            var hdr = Encoding.UTF8.GetBytes(
+                $"{{\"bt_mac\":\"{(remoteMac == "unknown" ? "" : remoteMac)}\",\"token\":\"{ProxyToken}\"}}\n");
             await net.WriteAsync(hdr, _lifetime);
             phase = "stream";
             await PumpBidirectionalAsync(btSock.InputStream, btSock.OutputStream, tcp, net, _lifetime,
@@ -537,15 +546,20 @@ internal sealed class QuickShareBluetooth : IDisposable
             // The proxy sends no payload until it receives the OK line.
             var line = new StringBuilder();
             var one = new byte[1];
-            while (line.Length < 128)
+            while (line.Length < 256)
             {
                 if (await net.ReadAsync(one, dial.Token) == 0) return;
                 if (one[0] == '\n') break;
                 if (one[0] != '\r') line.Append((char)one[0]);
             }
-            var command = line.ToString();
-            if (!command.StartsWith("CONNECT ", StringComparison.OrdinalIgnoreCase) ||
-                !TryParseMac(command["CONNECT ".Length..], out btAddr))
+            var parts = line.ToString().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length != 3 || !parts[0].Equals("CONNECT", StringComparison.OrdinalIgnoreCase) ||
+                !ConstantTimeEquals(parts[2], ProxyToken))
+            {
+                await net.WriteAsync("ERR unauthorized\n"u8.ToArray(), dial.Token);
+                return;
+            }
+            if (!TryParseMac(parts[1], out btAddr))
             {
                 await net.WriteAsync("ERR bad_mac\n"u8.ToArray(), dial.Token);
                 return;

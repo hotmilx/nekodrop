@@ -187,6 +187,10 @@ static class TrayGlyph
         Check([first, second], TrayReceiveState.Receiving, L.T("req.receiving"));
         Check([second], TrayReceiveState.Receiving, L.T("req.receiving"));
         Check([], TrayReceiveState.Idle, MainWindow.Status("ready").Label);
+        if (App.TrayReceiveStatus([], "off") != (TrayReceiveState.Idle, "") || App.TrayHoverText("") != "nekodrop")
+            failed.Add("disabling AirDrop must not make the whole tray app look paused");
+        if (App.TrayReceiveStatus([second], "off") != (TrayReceiveState.Receiving, L.T("req.receiving")))
+            failed.Add("other protocols still show their receive activity when AirDrop is off");
         if (!App.TrayRefreshDue(true, true, 100, 0) || !App.TrayRefreshDue(false, false, 100, 0) ||
             App.TrayRefreshDue(false, true, 900, 0) || !App.TrayRefreshDue(false, true, 1000, 0))
             failed.Add("progress events must refresh the tray at most once a second, state changes at once");

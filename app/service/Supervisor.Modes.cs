@@ -343,7 +343,7 @@ public sealed partial class Supervisor
                       "experimental Wi-Fi 6 for the station");
 
     /// <summary>
-    /// The user's manual card choice (Settings): a PCI hardware ID and a
+    /// The user's manual card choice (Settings): a PCI or USB hardware ID and a
     /// CardCatalog.ManualModels key, or "" and "" for automatic. Used only for a
     /// card the catalog does not recognize by its ID. Returns "" or why not.
     /// </summary>

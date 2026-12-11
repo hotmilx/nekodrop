@@ -24,11 +24,15 @@ $ErrorActionPreference = 'Continue'
 # ------------------------------------------------ standalone vendor rollback data
 # Self-contained (never reads %ProgramFiles%\nekodrop). Keep $SupportedIntelIds
 # in step with iwxradio/src/cards.h, app/service/CardCatalog.cs,
-# driver/regproxy/winawdl_regproxy.inf, installer/report.ps1 and install.ps1.
-$SupportedIntelIds = @('43F0', 'A0F0', '02F0', '06F0', '34F0', '3DF0', '4DF0', '2723', '2725', '7A70', '7AF0', '51F0', '51F1', '54F0', '7F70', '7740', 'A840', '7E40')
+# driver/regproxy/winawdl_regproxy.inf, driver/winusb/nekodrop_winusb.inf,
+# installer/report.ps1 and install.ps1.
+$SupportedIntelIds = @('43F0', 'A0F0', '02F0', '06F0', '34F0', '3DF0', '4DF0', '2723', '2725', '7A70', '7AF0', '51F0', '51F1', '54F0', '7F70', '7740', 'A840', '7E40', 'E440')
 $KnownCatalogIds = @($SupportedIntelIds | ForEach-Object { "8086:$_" }) + @('8086:272B', '10EC:C852', '10EC:B852', '10EC:B85B', '10EC:8922', '14C3:7902', '14C3:7961', '14C3:0608', '14C3:7922', '14C3:0616', '14C3:7925', '14C3:0717', '14C3:7927', '14C3:6639', '14C3:0738')
-$ProxyInfNames = @('winawdl_regproxy.inf', 'nekodrop-wlan.inf')
-$ProxyServices = @('WUDFRd', 'nekodrop-wlan')
+# The USB adapters the radio drives over WinUSB ('vendor:device'), kept in step
+# with driver/winusb/nekodrop_winusb.inf and the installer/report tables.
+$KnownUsbCatalogIds = @('2357:0150')
+$ProxyInfNames = @('winawdl_regproxy.inf', 'nekodrop-wlan.inf', 'nekodrop_winusb.inf')
+$ProxyServices = @('WUDFRd', 'nekodrop-wlan', 'WinUSB')
 $ProxyProvider = 'winairdrop project'
 $VendorProfiles = @{
   '8086' = @{ Name = 'Intel';            ProviderPatterns = @('Intel', 'Killer', 'Rivet Networks'); DownloadHint = 'intel.com or Windows Update' }
@@ -37,6 +41,7 @@ $VendorProfiles = @{
   '17CB' = @{ Name = 'Qualcomm';         ProviderPatterns = @('Qualcomm');                          DownloadHint = 'your PC maker or Windows Update' }
   '168C' = @{ Name = 'Qualcomm Atheros'; ProviderPatterns = @('Qualcomm', 'Atheros');               DownloadHint = 'your PC maker or Windows Update' }
   '14E4' = @{ Name = 'Broadcom';         ProviderPatterns = @('Broadcom');                          DownloadHint = 'your PC maker or Windows Update' }
+  '2357' = @{ Name = 'TP-Link';          ProviderPatterns = @('Realtek', 'TP-Link');                DownloadHint = 'tp-link.com or Windows Update' }
 }
 
 function Get-PciVendorDevice([string]$InstanceId) {
@@ -51,6 +56,29 @@ function Get-PciVendorDevice([string]$InstanceId) {
     }
   }
   return $null
+}
+
+# The USB counterpart: the generic VID/PID the WinUSB INF matches, with the
+# same 4-hex boundary. Returns $null for a PCI (or any non-USB) instance path.
+function Get-UsbVendorDevice([string]$InstanceId) {
+  $id = "$InstanceId".Trim().ToUpper()
+  if ($id -match '^USB\\VID_([0-9A-F]{4})&PID_([0-9A-F]{4})(?:&|\\|$)') {
+    $v = $Matches[1]; $d = $Matches[2]
+    return [pscustomobject]@{
+      VendorId   = $v
+      DeviceId   = $d
+      Key        = ($v + ':' + $d)
+      HardwareId = "USB\VID_$v&PID_$d"
+    }
+  }
+  return $null
+}
+
+# PCI first, then USB: the bus-agnostic vendor/device record for a card.
+function Get-BusVendorDevice([string]$InstanceId) {
+  $d = Get-PciVendorDevice $InstanceId
+  if ($d) { return $d }
+  return Get-UsbVendorDevice $InstanceId
 }
 
 function Get-VendorProfile([string]$VendorId) {
@@ -93,7 +121,7 @@ function Get-NekodropPublishedInfs($StoreDrivers) {
 
 function Test-NekodropInfContent([string]$Content) {
   if (-not $Content) { return $false }
-  return ($Content -match '(?i)winawdl_regproxy|nekodrop-wlan|winairdrop project')
+  return ($Content -match '(?i)winawdl_regproxy|nekodrop-wlan|nekodrop_winusb|winairdrop project')
 }
 
 function Test-DeviceBoundToNekodrop($Device, [string[]]$NekodropPublishedInfs) {
@@ -111,15 +139,17 @@ function Test-DeviceBoundToNekodrop($Device, [string[]]$NekodropPublishedInfs) {
   return ($isOurInf -or $isOurProvider)
 }
 
-# Picks the PCI Wi-Fi card to restore:
-#   1. any present PCI device currently bound to nekodrop's proxy or kernel
-#      driver (WUDFRd / nekodrop-wlan AND our published INF or provider, never
-#      unrelated UMDF devices such as sensors or HID);
+# Picks the Wi-Fi card to restore (PCI or USB):
+#   1. any present device currently bound to nekodrop's proxy, kernel driver or
+#      WinUSB (WUDFRd / nekodrop-wlan / WinUSB AND our published INF or provider,
+#      never unrelated UMDF/WinUSB devices such as sensors or HID);
 #   2. else any of the supported Intel PCI IDs;
-#   3. else any other known catalog PCI ID (such as Realtek 10EC:C852).
+#   3. else any other known catalog PCI ID (such as Realtek 10EC:C852);
+#   4. else a known USB adapter (TP-Link 2357:0150).
 function Resolve-RestoreTargetDevice($Devices, [string[]]$NekodropPublishedInfs = @()) {
   $pciDevs = @($Devices | Where-Object { $_ -and (Get-PciVendorDevice $_.InstanceId) })
-  foreach ($d in $pciDevs) {
+  $usbDevs = @($Devices | Where-Object { $_ -and (Get-UsbVendorDevice $_.InstanceId) })
+  foreach ($d in @($pciDevs + $usbDevs)) {
     if (Test-DeviceBoundToNekodrop $d $NekodropPublishedInfs) { return $d }
   }
   foreach ($d in $pciDevs) {
@@ -129,6 +159,10 @@ function Resolve-RestoreTargetDevice($Devices, [string[]]$NekodropPublishedInfs 
   foreach ($d in $pciDevs) {
     $pci = Get-PciVendorDevice $d.InstanceId
     if ($KnownCatalogIds -contains $pci.Key) { return $d }
+  }
+  foreach ($d in $usbDevs) {
+    $usb = Get-UsbVendorDevice $d.InstanceId
+    if ($KnownUsbCatalogIds -contains $usb.Key) { return $d }
   }
   return $null
 }
@@ -182,7 +216,11 @@ function ConvertFrom-InfText([string]$Text, [string]$PublishedName) {
   }
   $resolve = { param($v) if ("$v" -match '^%(.+)%$' -and $strings.ContainsKey($Matches[1].ToLower())) { $strings[$Matches[1].ToLower()] } else { "$v".Trim('"') } }
   $orig = ''
-  if (Test-NekodropInfContent $Text) { $orig = if ($Text -match '(?i)nekodrop-wlan') { 'nekodrop-wlan.inf' } else { 'winawdl_regproxy.inf' } }
+  if (Test-NekodropInfContent $Text) {
+    $orig = if ($Text -match '(?i)nekodrop-wlan') { 'nekodrop-wlan.inf' }
+            elseif ($Text -match '(?i)nekodrop_winusb') { 'nekodrop_winusb.inf' }
+            else { 'winawdl_regproxy.inf' }
+  }
   $dv = "$($ver['driverver'])" -split ','
   [pscustomobject]@{
     DriverName    = $PublishedName
@@ -305,7 +343,7 @@ if ($SelfTest) {
   }
 
   # 1. Supported Intel IDs and strict 4-hex boundary check.
-  if ($SupportedIntelIds.Count -ne 18) { $fail += "expected 18 Intel IDs, got $($SupportedIntelIds.Count)" }
+  if ($SupportedIntelIds.Count -ne 19 -or $SupportedIntelIds -notcontains 'E440') { $fail += "expected 19 Intel IDs including E440, got $($SupportedIntelIds.Count)" }
   if ($KnownCatalogIds -notcontains '8086:A840') { $fail += '8086:A840 missing from known catalog IDs' }
   # An MT7927 on its vendor driver is still found when the proxy binding is gone.
   $mt7927Id = 'PCI\VEN_14C3&DEV_7927&SUBSYS_E0FE105B&REV_00\6&1'
@@ -440,6 +478,41 @@ if ($SelfTest) {
   if ($pick -ne 'C:\Windows\INF\oem12.inf') { $fail += "MT7922 package from INF files not picked (a newer MT7902 one must not win): got '$pick'" }
   if ($null -ne (Select-VendorInfPackage @() @($mt02, $ours) '14C3' 'C:\Windows' { param($p) $false } { param($p) '' } -HardwareId 'PCI\VEN_14C3&DEV_7922')) { $fail += 'a package for another chip was picked' }
 
+  # 8. USB adapters (TP-Link RTL8832CU, 2357:0150): parsing, WinUSB binding and
+  #    vendor hand-back, with the same 4-hex boundary.
+  $usbId = 'USB\VID_2357&PID_0150\00E04C000001'
+  $usb = Get-UsbVendorDevice $usbId
+  if (-not $usb -or $usb.Key -ne '2357:0150' -or $usb.HardwareId -ne 'USB\VID_2357&PID_0150') { $fail += '2357:0150 did not parse as USB' }
+  if ($null -ne (Get-UsbVendorDevice 'USB\VID_2357&PID_01500\1')) { $fail += '5-digit PID_01500 parsed as USB' }
+  if ($null -ne (Get-UsbVendorDevice 'PCI\VEN_10EC&DEV_C852\1')) { $fail += 'PCI ID parsed as USB' }
+  if ((Get-BusVendorDevice $usbId).Key -ne '2357:0150') { $fail += 'bus-agnostic parse missed the USB adapter' }
+  if ((Get-BusVendorDevice 'PCI\VEN_10EC&DEV_C852\1').Key -ne '10EC:C852') { $fail += 'bus-agnostic parse missed the PCI card' }
+  # Bound to WinUSB with our package -> selected; on the vendor driver -> found
+  # by its known ID; an unrelated WinUSB gadget -> ignored.
+  $usbStore = @((Drv 'oem44.inf' 'nekodrop_winusb.inf' 'winairdrop project' 'USBDevice' '03/01/2026 0.1.0.1'))
+  $usbPub = @(Get-NekodropPublishedInfs $usbStore)
+  if ($usbPub -join ',' -ne 'oem44.inf') { $fail += 'WinUSB published INF not found' }
+  $usbBound = Dev $usbId 'WinUSB' 'oem44.inf' 'winairdrop project' 'TP-Link RTL8832CU (WinUSB)'
+  $pickedUsb = Resolve-RestoreTargetDevice @($usbBound) $usbPub
+  if (-not $pickedUsb -or $pickedUsb.InstanceId -ne $usbId) { $fail += 'USB adapter bound to WinUSB was not selected' }
+  $usbVendor = Dev $usbId 'rtwlanu' 'oem43.inf' 'TP-Link' 'TP-Link RTL8832CU'
+  $pickedUsbVendor = Resolve-RestoreTargetDevice @($usbVendor) @()
+  if (-not $pickedUsbVendor -or $pickedUsbVendor.InstanceId -ne $usbId) { $fail += 'USB adapter on its vendor driver was not selected by ID' }
+  $usbGadget = Dev 'USB\VID_1234&PID_5678\1' 'WinUSB' 'oem60.inf' 'Microsoft' 'Some WinUSB gadget'
+  if ($null -ne (Resolve-RestoreTargetDevice @($usbGadget) @())) { $fail += 'an unrelated WinUSB gadget was wrongly selected' }
+  # Vendor hand-back: the TP-Link (or Realtek) Net package, never our WinUSB one.
+  $usbVendorStore = @(
+    (Drv 'oem43.inf' 'netrtwlanu.inf' 'TP-Link' 'Net' '06/01/2024 10.0.0.1'),
+    (Drv 'oem44.inf' 'nekodrop_winusb.inf' 'winairdrop project' 'USBDevice' '03/01/2026 0.1.0.1')
+  )
+  $usbPkg = Select-VendorInfPackage @() $usbVendorStore '2357' 'C:\Windows' { param($p) $false } { param($p) '' } -HardwareId 'USB\VID_2357&PID_0150'
+  if ($usbPkg -ne 'C:\Windows\INF\oem43.inf') { $fail += "TP-Link USB vendor fallback picked '$usbPkg', want oem43.inf" }
+  $usbRealtekStore = @((Drv 'oem45.inf' 'netrtwlanu.inf' 'Realtek Semiconductor Corp.' 'Net' '06/01/2024 10.0.0.2'))
+  $usbRtlPkg = Select-VendorInfPackage @() $usbRealtekStore '2357' 'C:\Windows' { param($p) $false } { param($p) '' }
+  if ($usbRtlPkg -ne 'C:\Windows\INF\oem45.inf') { $fail += "Realtek USB vendor fallback picked '$usbRtlPkg', want oem45.inf" }
+  $winusbInf = ConvertFrom-InfText "[Version]`nClass=USBDevice`nProvider=%Provider%`nCatalogFile=nekodrop_winusb.cat`n[Strings]`nProvider=`"winairdrop project`"`n; nekodrop_winusb" 'oem44.inf'
+  if ($winusbInf.OriginalName -ne 'nekodrop_winusb.inf' -or $winusbInf.ProviderName -ne 'winairdrop project') { $fail += 'our WinUSB INF not recognized from its text' }
+
   if ($fail) { $fail | ForEach-Object { Write-Host "FAIL $_" }; exit 1 }
   Write-Host 'restore.ps1 self-test: target resolution, multi-vendor driver selection and poisoned-INF guards passed'
   exit 0
@@ -481,12 +554,13 @@ Get-CimInstance Win32_Process -Filter "Name='python.exe'" |
 $storeDrivers = @(Get-DriverStore)
 $nekodropInfs = @(Get-NekodropPublishedInfs $storeDrivers)
 
-$presentPci = @(Get-PnpDevice -PresentOnly | Where-Object { $_ -and (Get-PciVendorDevice $_.InstanceId) })
-$pciCandidates = foreach ($p in $presentPci) {
-  $pciInfo = Get-PciVendorDevice $p.InstanceId
+$presentCards = @(Get-PnpDevice -PresentOnly | Where-Object { $_ -and (Get-BusVendorDevice $_.InstanceId) })
+$cardCandidates = foreach ($p in $presentCards) {
+  $busInfo = Get-BusVendorDevice $p.InstanceId
   $svcName = "$($p.Service)".Trim()
-  $needProps = ($ProxyServices -contains $svcName) -or ($KnownCatalogIds -contains $pciInfo.Key) -or
-               ("$($p.Class)" -in 'WinAwdlRadio', 'Net', 'Unknown', '')
+  $needProps = ($ProxyServices -contains $svcName) -or ($KnownCatalogIds -contains $busInfo.Key) -or
+               ($KnownUsbCatalogIds -contains $busInfo.Key) -or
+               ("$($p.Class)" -in 'WinAwdlRadio', 'USBDevice', 'Net', 'Unknown', '')
   if (-not $needProps) { continue }
   $propSvc = (Get-PnpDeviceProperty -InstanceId $p.InstanceId -KeyName DEVPKEY_Device_Service -ErrorAction SilentlyContinue).Data
   $propInf = (Get-PnpDeviceProperty -InstanceId $p.InstanceId -KeyName DEVPKEY_Device_DriverInfPath -ErrorAction SilentlyContinue).Data
@@ -510,17 +584,17 @@ $removePackages = {
       ForEach-Object { pnputil /delete-driver $_.DriverName /uninstall /force | Out-Null; "   removed $($_.OriginalName) ($($_.DriverName))" }
   } catch { }
 }
-$dev = Resolve-RestoreTargetDevice $pciCandidates $nekodropInfs
+$dev = Resolve-RestoreTargetDevice $cardCandidates $nekodropInfs
 if (-not $dev) {
   '   no Wi-Fi card nekodrop knows or holds is present; nothing to give back'
   & $removePackages
 } else {
-  $pci = Get-PciVendorDevice $dev.InstanceId
-  $profile = Get-VendorProfile $pci.VendorId
+  $busInfo = Get-BusVendorDevice $dev.InstanceId
+  $profile = Get-VendorProfile $busInfo.VendorId
   "   card: $($dev.InstanceId), now $($dev.FriendlyName) ($($dev.Status))"
   # Vendor package: the one nekodrop recorded before taking the card (validated
   # so a poisoned proxy INF is never reused), else the newest matching Net
-  # package in the driver store for this PCI vendor.
+  # package in the driver store for this card's vendor.
   $recorded = @()
   foreach ($f in (Join-Path $state 'vendor-inf.txt'), (Join-Path $state 'service.json')) {
     if (-not (Test-Path -LiteralPath $f)) { continue }
@@ -528,11 +602,11 @@ if (-not $dev) {
     if ($f -like '*.json') { try { $text = ($text | ConvertFrom-Json).VendorInf } catch { $text = $null } }
     if ($text) { $recorded += $text.Trim() }
   }
-  $vendor = Select-VendorInfPackage $recorded $storeDrivers $pci.VendorId $env:windir -HardwareId $pci.HardwareId
+  $vendor = Select-VendorInfPackage $recorded $storeDrivers $busInfo.VendorId $env:windir -HardwareId $busInfo.HardwareId
   $bound = $false
   if ($vendor) {
     "   binding $vendor"
-    $hwid = $pci.HardwareId
+    $hwid = $busInfo.HardwareId
     # INSTALLFLAG_FORCE: the vendor's INF ranks higher anyway, but the proxy is bound now.
     $job = Start-Job -ScriptBlock {
       param($h, $v)
@@ -618,12 +692,12 @@ $after = if ($dev) {
 }
 if (-not $after -and $dev) {
   $after = Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object {
-    $pci -and (Get-PciVendorDevice $_.InstanceId) -and (Get-PciVendorDevice $_.InstanceId).Key -eq $pci.Key
+    $busInfo -and (Get-BusVendorDevice $_.InstanceId) -and (Get-BusVendorDevice $_.InstanceId).Key -eq $busInfo.Key
   } | Select-Object -First 1
 }
 if ($after) {
-  $afterPci = Get-PciVendorDevice $after.InstanceId
-  $afterProfile = Get-VendorProfile $(if ($afterPci) { $afterPci.VendorId } else { '' })
+  $afterBus = Get-BusVendorDevice $after.InstanceId
+  $afterProfile = Get-VendorProfile $(if ($afterBus) { $afterBus.VendorId } else { '' })
   $service = (Get-PnpDeviceProperty -InstanceId $after.InstanceId -KeyName DEVPKEY_Device_Service -ErrorAction SilentlyContinue).Data
   "Wi-Fi card: $($after.FriendlyName), driver service $service, status $($after.Status)"
   if ($service -in $ProxyServices) {

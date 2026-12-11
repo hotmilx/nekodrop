@@ -21,6 +21,7 @@ static class SelfTests
         new("--device-roster-selftest", _ => DeviceRosterSelfTest.Run()),
         new("--drag-float-selftest", _ => DragFloatSelfTest.Run()),
         new("--drop-data-selftest", _ => DropData.SelfTest()),
+        new("--airdrop-icon-selftest", _ => MediaHelper.AirDropIconSelfTest()),
         new("--clipboard-selftest", _ => ClipboardData.SelfTest()),
         new("--shell-selftest", _ => ShellSelfTest.Run()),
         new("--adi-reset-selftest", _ => AppleIdSession.AdiSelfTest()),

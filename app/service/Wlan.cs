@@ -165,7 +165,7 @@ public static class Wlan
                     or System.Net.NetworkInformation.NetworkInterfaceType.GigabitEthernet
                     or System.Net.NetworkInformation.NetworkInterfaceType.FastEthernetT
                     or System.Net.NetworkInformation.NetworkInterfaceType.FastEthernetFx &&
-                n.Name != "nekodrop" &&
+                !StationTap.IsKnownName(n.Name) &&
                 !NotWired.Any(d => n.Description.Contains(d, StringComparison.OrdinalIgnoreCase)) &&
                 n.GetIPProperties().GatewayAddresses.Any(g =>
                     g.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork &&
@@ -382,17 +382,8 @@ public static class Wlan
         if (n.Open) lines.Add("open=1");
         else if (n.PskHex is not null) lines.Add($"psk={n.PskHex}");
         else lines.Add($"passphrase={n.Passphrase}");
-        if (File.Exists(path)) File.Delete(path);
-        File.WriteAllLines(path, lines);
-        var acl = new System.Security.AccessControl.FileSecurity();
-        acl.SetAccessRuleProtection(true, false);
-        foreach (var sid in new[] { System.Security.Principal.WellKnownSidType.LocalSystemSid,
-                                    System.Security.Principal.WellKnownSidType.BuiltinAdministratorsSid })
-            acl.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(
-                new System.Security.Principal.SecurityIdentifier(sid, null),
-                System.Security.AccessControl.FileSystemRights.FullControl,
-                System.Security.AccessControl.AccessControlType.Allow));
-        new FileInfo(path).SetAccessControl(acl);
+        var content = Encoding.UTF8.GetBytes(string.Join(Environment.NewLine, lines) + Environment.NewLine);
+        ServiceConfig.WriteSecureAtomic(path, content);
         return path;
     }
 

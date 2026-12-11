@@ -258,6 +258,168 @@ public static partial class MediaHelper
     static bool _j2kReady;
 
     /// <summary>
+    /// Builds an Apple-native JPEG 2000 (.jp2) FileIcon thumbnail (&lt;= 480 px, &lt;= 96 KiB,
+    /// EXIF-oriented, alpha flattened onto white) from the first decodable image in
+    /// <paramref name="files"/> so iPhone / Mac AirDrop accept prompts show a rich preview.
+    /// Returns null when no image is present or encoding fails.
+    /// </summary>
+    public static byte[]? TryBuildAirDropFileIcon(IEnumerable<string> files)
+    {
+        const int maxDim = 480;
+        const int maxBytes = 98_304;
+        foreach (var path in files)
+        {
+            if (string.IsNullOrWhiteSpace(path) || !IsImage(path) || !File.Exists(path))
+                continue;
+            try
+            {
+                var src = TryLoadBitmap(path);
+                if (src is null || src.PixelWidth <= 0 || src.PixelHeight <= 0) continue;
+
+                BitmapSource scaled = src;
+                int longest = Math.Max(src.PixelWidth, src.PixelHeight);
+                if (longest > maxDim)
+                {
+                    double factor = (double)maxDim / longest;
+                    scaled = new TransformedBitmap(src, new System.Windows.Media.ScaleTransform(factor, factor));
+                }
+
+                var bgra = new FormatConvertedBitmap(scaled, System.Windows.Media.PixelFormats.Bgra32, null, 0);
+                int w = bgra.PixelWidth;
+                int h = bgra.PixelHeight;
+                if (w <= 0 || h <= 0) continue;
+
+                int bgraStride = w * 4;
+                var bgraBytes = new byte[bgraStride * h];
+                bgra.CopyPixels(bgraBytes, bgraStride, 0);
+
+                // Binary PPM (P6) with alpha composited over opaque white (matches Apple FileIcon RGB).
+                var header = System.Text.Encoding.ASCII.GetBytes($"P6\n{w} {h}\n255\n");
+                var ppm = new byte[header.Length + (w * h * 3)];
+                Buffer.BlockCopy(header, 0, ppm, 0, header.Length);
+                int dst = header.Length;
+                for (int i = 0; i < bgraBytes.Length; i += 4)
+                {
+                    int b = bgraBytes[i];
+                    int g = bgraBytes[i + 1];
+                    int r = bgraBytes[i + 2];
+                    int a = bgraBytes[i + 3];
+                    if (a < 255)
+                    {
+                        int inv = 255 - a;
+                        r = (r * a + 255 * inv) / 255;
+                        g = (g * a + 255 * inv) / 255;
+                        b = (b * a + 255 * inv) / 255;
+                    }
+                    ppm[dst++] = (byte)r;
+                    ppm[dst++] = (byte)g;
+                    ppm[dst++] = (byte)b;
+                }
+
+                using var ms = new MemoryStream(ppm, writable: false);
+                var encSrc = CoreJ2K.J2kImage.CreateEncodableSource(ms);
+                if (encSrc is null) continue;
+                var cfg = new CoreJ2K.Configuration.J2KEncoderConfiguration()
+                    .WithFileFormat(true)
+                    .WithMaxBytes(65_536);
+                var jp2 = CoreJ2K.J2kImage.ToBytes(encSrc, cfg);
+                if (jp2 is { Length: >= 16 and <= maxBytes } &&
+                    jp2[0] == 0x00 && jp2[1] == 0x00 && jp2[2] == 0x00 && jp2[3] == 0x0C &&
+                    jp2[4] == (byte)'j' && jp2[5] == (byte)'P')
+                {
+                    return jp2;
+                }
+            }
+            catch (Exception)
+            {
+                // Try the next image in the batch if this one cannot be decoded.
+            }
+        }
+        return null;
+    }
+
+    /// <summary>Self-test verifying JP2 FileIcon scaling, alpha flattening, and decode roundtrip.</summary>
+    public static int AirDropIconSelfTest()
+    {
+        var tmp = Path.Combine(Path.GetTempPath(), "nekodrop-icon-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tmp);
+        try
+        {
+            // 1. Oversized semi-transparent RGBA PNG (960x480) encoded on a ThreadPool MTA thread
+            //    -> scaled to 480x240 JP2 <= 96 KiB (matching App.Transfers.SendAirDropFilesWithIconAsync)
+            var pngPath = Path.Combine(tmp, "wide.png");
+            int pw = 960, ph = 480;
+            var pixels = new byte[pw * ph * 4];
+            for (int i = 0; i < pixels.Length; i += 4)
+            {
+                pixels[i] = 240;     // B
+                pixels[i + 1] = 120; // G
+                pixels[i + 2] = 30;  // R
+                pixels[i + 3] = 128; // A (semi-transparent -> blended on white)
+            }
+            var bmpSrc = BitmapSource.Create(pw, ph, 96, 96, System.Windows.Media.PixelFormats.Bgra32, null, pixels, pw * 4);
+            var pngEnc = new PngBitmapEncoder();
+            pngEnc.Frames.Add(BitmapFrame.Create(bmpSrc));
+            using (var fs = File.Create(pngPath)) pngEnc.Save(fs);
+
+            var jp2 = Task.Run(() => TryBuildAirDropFileIcon([pngPath])).GetAwaiter().GetResult();
+            if (jp2 is null || jp2.Length < 16 || jp2.Length > 98_304)
+                throw new InvalidOperationException($"Unexpected JP2 size: {jp2?.Length}");
+            if (!(jp2[0] == 0x00 && jp2[1] == 0x00 && jp2[2] == 0x00 && jp2[3] == 0x0C && jp2[4] == (byte)'j' && jp2[5] == (byte)'P'))
+                throw new InvalidOperationException("Missing JP2 box header");
+
+            // Roundtrip decode via PrepareToastPreview (CoreJ2K.Windows) and check resized dimensions
+            var jp2File = Path.Combine(tmp, "roundtrip.jp2");
+            File.WriteAllBytes(jp2File, jp2);
+            var decodedJpg = PrepareToastPreview(jp2File)
+                ?? throw new InvalidOperationException("PrepareToastPreview failed to decode generated JP2");
+            var decodedBmp = TryLoadBitmap(decodedJpg)
+                ?? throw new InvalidOperationException("TryLoadBitmap failed on roundtripped JPEG");
+            if (decodedBmp.PixelWidth != 480 || decodedBmp.PixelHeight != 240)
+                throw new InvalidOperationException($"Expected 480x240, got {decodedBmp.PixelWidth}x{decodedBmp.PixelHeight}");
+
+            // 2. High-entropy noisy 960x720 photo verifies WithMaxBytes keeps JP2 <= 96 KiB
+            var noisyPath = Path.Combine(tmp, "noisy.png");
+            int nw = 960, nh = 720;
+            var noisy = new byte[nw * nh * 4];
+            var rng = new Random(42);
+            rng.NextBytes(noisy);
+            for (int i = 3; i < noisy.Length; i += 4) noisy[i] = 255;
+            var noisySrc = BitmapSource.Create(nw, nh, 96, 96, System.Windows.Media.PixelFormats.Bgra32, null, noisy, nw * 4);
+            var noisyEnc = new PngBitmapEncoder();
+            noisyEnc.Frames.Add(BitmapFrame.Create(noisySrc));
+            using (var fs = File.Create(noisyPath)) noisyEnc.Save(fs);
+
+            var noisyJp2 = Task.Run(() => TryBuildAirDropFileIcon([noisyPath])).GetAwaiter().GetResult();
+            if (noisyJp2 is null || noisyJp2.Length < 16 || noisyJp2.Length > 98_304)
+                throw new InvalidOperationException($"High-entropy JP2 exceeded budget or failed: {noisyJp2?.Length}");
+            var noisyJp2File = Path.Combine(tmp, "noisy.jp2");
+            File.WriteAllBytes(noisyJp2File, noisyJp2);
+            var noisyJpg = PrepareToastPreview(noisyJp2File)
+                ?? throw new InvalidOperationException("PrepareToastPreview failed on high-entropy JP2");
+            var noisyBmp = TryLoadBitmap(noisyJpg)
+                ?? throw new InvalidOperationException("TryLoadBitmap failed on high-entropy roundtrip");
+            if (noisyBmp.PixelWidth != 480 || noisyBmp.PixelHeight != 360)
+                throw new InvalidOperationException($"Expected 480x360, got {noisyBmp.PixelWidth}x{noisyBmp.PixelHeight}");
+
+            // 3. Non-image file returns null; mixed batch picks the image
+            var txtPath = Path.Combine(tmp, "note.txt");
+            File.WriteAllText(txtPath, "hello");
+            if (TryBuildAirDropFileIcon([txtPath]) is not null)
+                throw new InvalidOperationException("Non-image file must not produce FileIcon");
+            if (TryBuildAirDropFileIcon([txtPath, pngPath]) is null)
+                throw new InvalidOperationException("Mixed batch must pick the first image");
+
+            Console.WriteLine($"airdrop-icon-selftest: ok (flat={jp2.Length}B 480x240, noisy={noisyJp2.Length}B 480x360)");
+            return 0;
+        }
+        finally
+        {
+            try { Directory.Delete(tmp, recursive: true); } catch { }
+        }
+    }
+
+    /// <summary>
     /// Ensures a preview icon saved from AirDrop Ask's FileIcon is toast-ready (.jpg/.png).
     /// Decodes Apple's JPEG 2000 (.jp2) icons via CoreJ2K.Windows; returns null if unreadable.
     /// </summary>

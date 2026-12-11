@@ -66,7 +66,7 @@ public sealed partial class Supervisor
             return false;
         }
         // USB adapters without a custom proxy INF stay on their native driver (e.g. WinUSB).
-        if (card.Profile.Bus == RadioBusKind.Usb && string.IsNullOrEmpty(card.Profile.ProxyInfName))
+        if (card.Profile.Bus == CardCatalog.UsbBus && string.IsNullOrEmpty(card.Profile.ProxyInfName))
         {
             lock (_lock) { _vendorDriverReturned = true; _takenCard = null; }
             return true;

@@ -728,7 +728,7 @@ public partial class SettingsWindow : Window
     }
 
     /// <summary>What identity there is, and which buttons make sense with it.</summary>
-    void ShowIdentity()
+    internal void ShowIdentity()
     {
         var present = AppleIdentity.Present;
         var source = AppleIdentity.Source;
@@ -742,7 +742,7 @@ public partial class SettingsWindow : Window
          * turns the vcf into hashes), so hiding the button for an Apple ID identity only
          * took the entry away: an Apple ID login has no contact list otherwise. */
         ContactsButton.Visibility = present ? Visibility.Visible : Visibility.Collapsed;
-        if (!present) { IdentityText.Text = L.T("aid.none"); return; }
+        if (!present) { IdentityText.Text = L.T(source == "appleid" ? "aid.pending" : "aid.none"); return; }
         var until = AppleIdentity.CertificateUntil is { } d ? d.ToString("yyyy-MM-dd") : "?";
         var who = source == "appleid" ? L.F("aid.signedIn", AppleIdentity.Account) : L.T("aid.fromMac");
         IdentityText.Text = who + " · " + L.F("aid.until", until) + " · " + L.F("aid.contactCount", AppleIdentity.ContactCount);
@@ -766,7 +766,8 @@ public partial class SettingsWindow : Window
         {
             ShowIdentity();
             SavedText.Text = "";
-            IdentityText.Text = L.T("aid.pending") + (AppleIdentity.Present ? "\n" + IdentityText.Text : "");
+            if (AppleIdentity.Present) IdentityText.Text = L.T("aid.pending") + "\n" + IdentityText.Text;
+            A.RetryPendingAppleId();
             return;
         }
         IdentityChanged();
@@ -1154,10 +1155,11 @@ public partial class SettingsWindow : Window
     {
         MtaOn = MtaOnBox.IsChecked == true,
         LocalSendOn = LocalSendOnBox.IsChecked == true,
+        XiaomiShareOn = XiaomiShareOnBox.IsChecked == true,
         Discoverable = A.Settings.Discoverable,
     };
 
-    /// <summary>The pickers list the devices in the rules and every device now on the radar.</summary>
+    /// <summary>The pickers list the devices in the rules and every relay-capable device now on the radar.</summary>
     void FillRelayChoices()
     {
         var ends = new List<RelayEnd>();
@@ -1166,7 +1168,7 @@ public partial class SettingsWindow : Window
             if (!ends.Any(x => x.Same(e))) ends.Add(e);
         }
         foreach (var r in _relayRules) { Add(r.From); Add(r.To); }
-        foreach (var d in A.Model.Devices.Where(d => !d.ForAsk).ToList()) Add(RelayEnd.FromDevice(d));
+        foreach (var d in A.Model.Devices.Where(d => !d.ForAsk && RelayEnd.Supports(d.Protocol)).ToList()) Add(RelayEnd.FromDevice(d));
         foreach (var box in new[] { RelayFromBox, RelayToBox })
         {
             var keep = (box.SelectedItem as RelayChoice)?.End;

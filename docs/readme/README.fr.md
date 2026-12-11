@@ -100,7 +100,7 @@ Utilise la carte Wi-Fi PCIe / CNVi intégrée de votre PC portable ou fixe — a
 | **MediaTek / AMD** | `mtradio` | MT7925 / AMD RZ717 | Wi-Fi simultané 5 GHz / À la demande | <img src="../badges/tier-diamond.png" alt="Diamond" height="24"> |
 | **MediaTek / AMD** | `mtradio` | MT7902 | Wi-Fi simultané 5 GHz / À la demande | <img src="../badges/tier-platinum.png" alt="Platinum" height="24"> |
 | **MediaTek / AMD** | `mtradio` | MT7927 / AMD RZ738 (`14C3:7927` / `6639` / `0738`, Wi-Fi 7) | À la demande | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>Expérimental, testé sur une carte</sub> |
-| **MediaTek / AMD** | `mtkradio` | MT7922 / AMD RZ616 | Wi-Fi simultané 5 GHz (exp.) / À la demande | <img src="../badges/tier-gold.png" alt="Gold" height="24"> |
+| **MediaTek / AMD** | `mtkradio` | MT7922 / AMD RZ616 | Wi-Fi simultané 5 GHz / À la demande | <img src="../badges/tier-diamond.png" alt="Diamond" height="24"> |
 | **MediaTek / AMD** | `mtkradio` | MT7921 / AMD RZ608 | À la demande | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>Bidirectionnel ; envoi à ~0,5 Mo/s</sub> |
 | **Realtek** | `devourer` | RTL8852CE | À la demande | <img src="../badges/tier-gold.png" alt="Gold" height="24"> |
 | **Realtek** | `rtw89radio` | [RTL8922AE (`10EC:8922`, Wi-Fi 7)](../RTL8922AE.md) | À la demande uniquement | <img src="../badges/tier-gold.png" alt="Gold" height="24"><br><sub>Mesuré 22–33 Mo/s</sub> |

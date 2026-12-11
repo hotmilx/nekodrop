@@ -444,6 +444,7 @@ public sealed class QuickShareEngine : IBridgeEngine
         foreach (var arg in new[] { "-I", "-X", "utf8", "-u", script, "--name", settings.Name, "--folder", settings.Folder,
                                     "--bt-proxy", bt.ProxyPort.ToString() })
             start.ArgumentList.Add(arg);
+        start.Environment["NEKODROP_QUICKSHARE_BT_TOKEN"] = bt.ProxyToken;
         if (address.Length > 0)
         {
             start.ArgumentList.Add("--address");

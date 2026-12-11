@@ -39,7 +39,8 @@ a card or administrator rights.
 | MediaTek MT7921/7922/7925/7902, AMD RZ608/616/717 | `14C3:*` | low (long project) | No user-mode Windows driver exists. Would be a port of Linux `mt76` (registers, DMA, firmware, power) with nobody here owning the hardware. |
 | Qualcomm (FastConnect 6800/6900/7800), Atheros | `17CB:*` `168C:*` | low | No user-mode Windows driver path. |
 | Broadcom | `14E4:*` | very low | No open driver path on Windows. |
-| USB adapters | `USB\VID_*` | not planned | The register proxy and the DMA code are PCIe only. |
+| **Realtek RTL8832CU / RTL8852CU USB** (C8852C die) | `USB\VID_2357&PID_0150` | **built-in, experimental (on demand)** | The RTL USB radio (`nekodrop-radio-rtl.exe --usb 2357:0150`) drives the C8852C die over libusb/WinUSB, with no PCIe register proxy and no BAR. Needs a WinUSB binding (administrator); the card is offline while AirDrop has it and is handed back to the Realtek/TP-Link driver afterwards. |
+| Other USB adapters | `USB\VID_*` | not planned | The register proxy and the DMA code are PCIe only; other USB chips need their own transport. |
 
 ### Realtek RTL8852CE
 
@@ -82,6 +83,23 @@ behavior, while RTL8852CE runs `radio\nekodrop-radio-rtl.exe` (winawdl's
    `uninstall.ps1` and `report.ps1` all include `nekodrop-radio-rtl`. All
    three scripts' `-SelfTest` suites run offline under Windows PowerShell 5.1
    in `scripts/build-installer.ps1`.
+
+### Realtek RTL8832CU (USB)
+
+The RTL8832CU (USB `2357:0150`, C8852C die, the same silicon as the PCIe
+RTL8852CE) runs on the same `nekodrop-radio-rtl.exe` daemon with `--usb vid:pid`.
+`scripts/patch-radio-usb.py` adds the Kestrel USB transport to winawdl's radio
+before `scripts/build-radio-rtl.ps1` builds it: libusb (WinUSB on Windows) ->
+`claim_interface_reset_reopen` -> `WiFiDriver::CreateRadio`, the same `IRadio`
+the PCIe path serves. The pipe protocol, block-ack session and rate ladder are
+transport-agnostic; only the PCIe doorbell batching has no USB counterpart and
+is skipped. USB has no BAR, so the register proxy is not involved.
+
+The card binds to the system WinUSB function driver through `nekodrop_winusb.inf`
+(provider `winairdrop project`); binding and takeover need administrator rights.
+It is on-demand only: the card is offline while AirDrop has it, then is handed
+back to the vendor driver (provider matches `Realtek` / `TP-Link`).
+`install.ps1` / `report.ps1` classify `2357:0150` as `supported-rtl-usb`.
 
 ### The service's card catalog
 

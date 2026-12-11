@@ -906,6 +906,13 @@ int main(int argc, char **argv) {
   constexpr uint64_t kSpinWindowUs = 5000; /* 5 ms active spin before Sleep(1) */
   auto last_report = Clock::now();
   uint64_t rx_total = 0, rx_awdl = 0, rx_to_us = 0, rx_self = 0;
+  uint64_t last_rx_us = now_us();
+  uint64_t rx_soft_kick_us = 0;
+  uint64_t last_rx_recover_us = 0;
+  bool rx_soft_kicked = false;
+  bool rx_stall_recovered = false;
+  std::array<uint8_t, 6> last_peer_uc_mac{};
+  uint64_t last_peer_uc_us = 0;
 
   while (!g_quit_requested) {
     size_t tx_sent = 0;
@@ -1004,8 +1011,14 @@ int main(int argc, char **argv) {
           if (is_data && is_unicast) {
             last_awdl_data_us = now;
             if (!no_block_ack && dev.is_mt7922() && flen >= 24) {
-              /* Proactively send TX ADDBA Request for awdld (which does not initiate TX BA). */
-              if (!dev.peer_tx_ba_active(frame + 4, 0) &&
+              /* Proactively send TX ADDBA Request for awdld (which does not initiate TX BA),
+               * but only once this peer has recently sent us a unicast frame so discovery
+               * probes to unreachable/sleeping peers do not spam unanswered ADDBA_REQ frames. */
+              const bool peer_heard_uc =
+                  last_peer_uc_us != 0 && now >= last_peer_uc_us &&
+                  (now - last_peer_uc_us) <= 10000000u &&
+                  std::memcmp(last_peer_uc_mac.data(), frame + 4, 6) == 0;
+              if (peer_heard_uc && !dev.peer_tx_ba_active(frame + 4, 0) &&
                   (last_tx_addba_us == 0 || now - last_tx_addba_us > 2000000u ||
                    std::memcmp(tx_addba_peer.data(), frame + 4, 6) != 0)) {
                 std::array<uint8_t, awdl::kAddbaResponseLength> req{};
@@ -1013,8 +1026,19 @@ int main(int argc, char **argv) {
                 const size_t rlen = awdl::build_addba_request(
                     req.data(), frame + 4, own_mac.data(), kAwdlBssid, ++tx_addba_token, 0, 64,
                     ssn, static_cast<uint16_t>((++mgmt_seq) & 0x0fffu), true);
-                if (dev.transmit(req.data(), rlen, 6u, false)) {
+                const bool to_sched_addba =
+                    have_sched_peer && std::memcmp(frame + 4, sched_peer, 6) == 0 && sched.known();
+                bool queued_addba = false;
+                if (to_sched_addba && unicast_q.size() < kUnicastQueueMax) {
+                  mtk::TxParams mp{};
+                  mp.rate_mbps = 6u;
+                  unicast_q.push_back({std::vector<uint8_t>(req.data(), req.data() + rlen), mp});
+                  queued_addba = true;
+                } else if (!to_sched_addba && dev.transmit(req.data(), rlen, 6u, false)) {
                   tx_sent++;
+                  queued_addba = true;
+                }
+                if (queued_addba) {
                   std::memcpy(tx_addba_peer.data(), frame + 4, 6);
                   last_tx_addba_us = now;
                 }
@@ -1215,6 +1239,8 @@ int main(int argc, char **argv) {
           std::memcmp(f.data + 4, own_mac.data(), 6) == 0) {
         rx_to_us++;
         last_awdl_data_us = heard;
+        std::memcpy(last_peer_uc_mac.data(), f.data + 10, 6);
+        last_peer_uc_us = heard;
       }
 
       /* Auto-answer 802.11 ADDBA Request (awdld/OWL does not send ADDBA Response,
@@ -1284,10 +1310,22 @@ int main(int argc, char **argv) {
       if (!no_block_ack && on_awdl_ch && f.len >= 26 && (f.data[0] & 0x8cu) == 0x88u &&
           std::memcmp(f.data + 4, own_mac.data(), 6) == 0) {
         /* If the peer is reusing a stale RX BA session across a radio restart,
-         * send a recipient DELBA so it immediately re-sends ADDBA Request. */
+         * send a recipient DELBA so it immediately re-sends ADDBA Request.
+         * Skip if we already answered an ADDBA Request for this (peer, tid) in
+         * the same poll batch (dev.peer_rx_ba_active is not enabled until the
+         * ADDBA Response is transmitted right below). */
         const uint8_t tid = static_cast<uint8_t>(f.data[24] & 0x07u);
-        if (dev.is_mt7922() && !dev.peer_rx_ba_active(f.data + 10, tid) && delba_frames.size() < 4 &&
-            (last_rx_delba_us == 0 || heard - last_rx_delba_us > 3000000u)) {
+        bool addba_pending_this_poll = false;
+        for (const auto &resp : addba_responses) {
+          const uint16_t rsp_params = static_cast<uint16_t>(resp[29] | (resp[30] << 8));
+          const uint8_t rsp_tid = static_cast<uint8_t>((rsp_params >> 2) & 0x0fu);
+          if (rsp_tid == tid && std::memcmp(resp.data() + 4, f.data + 10, 6) == 0) {
+            addba_pending_this_poll = true;
+            break;
+          }
+        }
+        if (dev.is_mt7922() && !addba_pending_this_poll && !dev.peer_rx_ba_active(f.data + 10, tid) &&
+            delba_frames.size() < 4 && (last_rx_delba_us == 0 || heard - last_rx_delba_us > 3000000u)) {
           std::array<uint8_t, 30> delba{};
           delba[0] = 0xd0u;
           std::memcpy(delba.data() + 4, f.data + 10, 6);
@@ -1325,13 +1363,26 @@ int main(int argc, char **argv) {
 
     if (!rx_batch.empty()) pipe.send_raw(rx_batch);
     if (on_awdl_ch && (!addba_responses.empty() || !delba_frames.empty())) {
+      bool kicked_any = false;
       for (const auto &resp : addba_responses) {
-        if (dev.transmit(resp.data(), resp.size(), 6u, false)) tx_sent++;
+        if (dev.transmit(resp.data(), resp.size(), 6u, false)) {
+          tx_sent++;
+          kicked_any = true;
+        }
       }
       for (const auto &delba : delba_frames) {
-        if (dev.transmit(delba.data(), delba.size(), 6u, false)) tx_sent++;
+        const bool to_sched_delba =
+            have_sched_peer && std::memcmp(delba.data() + 4, sched_peer, 6) == 0 && sched.known();
+        if (to_sched_delba && unicast_q.size() < kUnicastQueueMax) {
+          mtk::TxParams mp{};
+          mp.rate_mbps = 6u;
+          unicast_q.push_back({std::vector<uint8_t>(delba.begin(), delba.end()), mp});
+        } else if (dev.transmit(delba.data(), delba.size(), 6u, false)) {
+          tx_sent++;
+          kicked_any = true;
+        }
       }
-      dev.kick_tx();
+      if (kicked_any) dev.kick_tx();
     }
 
     /* Station timers, reorder timeouts, state events, and ADDBA answers. */
@@ -1382,6 +1433,17 @@ int main(int argc, char **argv) {
       if (!gate_closed) {
         while (!unicast_q.empty()) {
           const auto &q = unicast_q.front();
+          /* Drop a queued recipient DELBA if HW RX BA already became active for (peer, tid). */
+          if (q.frame.size() >= 28 && (q.frame[0] & 0xfcu) == 0xd0u &&
+              q.frame[24] == 3u && q.frame[25] == 2u) {
+            const uint16_t dp = static_cast<uint16_t>(q.frame[26] | (q.frame[27] << 8));
+            const bool init = ((dp >> 11) & 1u) != 0;
+            const uint8_t dtid = static_cast<uint8_t>((dp >> 12) & 0x0fu);
+            if (!init && dev.peer_rx_ba_active(q.frame.data() + 4, dtid)) {
+              unicast_q.pop_front();
+              continue;
+            }
+          }
           if (!dev.transmit(q.frame.data(), q.frame.size(), q.params, false)) break;
           unicast_q.pop_front();
           tx_sent++;
@@ -1436,6 +1498,50 @@ int main(int argc, char **argv) {
                 static_cast<unsigned long long>(tx_stale));
       }
       last_report = Clock::now();
+    }
+
+    const bool sta_inactive = !station_on_air() &&
+                              (!sta || sta->state() == WifiStation::State::Idle ||
+                               sta->state() == WifiStation::State::Failed);
+    if (got > 0) {
+      last_rx_us = now_us();
+      rx_soft_kicked = false;
+      rx_stall_recovered = false;
+    } else if (dev.is_mt7922() && !rx_stall_recovered && rx_total >= 100 && on_awdl_ch &&
+               !scan.active && sta_inactive) {
+      /* Two-stage mid-session MT7922 silent RX lockup recovery (only after real
+       * air traffic was already received and while no concurrent Wi-Fi session
+       * or join is active, so cold-boot #403 reporting and STA sessions are
+       * never disturbed; runs at most once per quiet period until RX resumes):
+       *   Stage 1 (10 s with 0 RX): soft re-arm SET_RX_PATH + CHANNEL_SWITCH + doorbells.
+       *   Stage 2 (+8 s still 0 RX, 60 s cooldown): in-process WFSYS reset + FW reload. */
+      const uint64_t stall_now = now_us();
+      if (!rx_soft_kicked && stall_now >= last_rx_us && (stall_now - last_rx_us) >= 10000000u) {
+        rx_soft_kicked = true;
+        rx_soft_kick_us = stall_now;
+        log_fmt("rx-stall stage-1: 0 frames for 10 s on ch %u; re-arming RX path", awdl_channel);
+        dev.refresh_rx_path();
+      } else if (rx_soft_kicked && stall_now >= rx_soft_kick_us &&
+                 (stall_now - rx_soft_kick_us) >= 8000000u &&
+                 (last_rx_recover_us == 0 || (stall_now - last_rx_recover_us) >= 60000000u)) {
+        last_rx_recover_us = stall_now;
+        rx_soft_kicked = false;
+        rx_stall_recovered = true;
+        log_fmt("rx-stall stage-2: still 0 frames 8 s after re-arm; running in-process WFSYS recovery");
+        std::string rec_err;
+        if (dev.recover_from_rx_stall(rec_err)) {
+          log_fmt("rx-stall stage-2: recovered cleanly on ch %u", awdl_channel);
+          ba_reorder.clear();
+          sched.reset();
+          have_sched_peer = false;
+          gate_since_us = 0;
+          last_peer_uc_us = 0;
+          unicast_q.clear();
+          last_rx_us = now_us();
+        } else {
+          log_fmt("rx-stall stage-2: recovery failed (%s)", rec_err.c_str());
+        }
+      }
     }
 
     if (got > 0 || did_local || tx_sent > 0) {

@@ -1327,6 +1327,7 @@ bool MtkDevice::hard_reset(std::string &error) {
 
 bool MtkDevice::open(const Options &options, std::string &error) {
   _verbose = options.verbose;
+  _firmware_dir = options.firmware_dir;
   if (options.country.size() == 2 && options.country != "ZZ" && options.country != "00") {
     _country = options.country;
   } else {
@@ -1860,6 +1861,59 @@ bool MtkDevice::set_channel(uint8_t channel, unsigned width_mhz, uint8_t switch_
 bool MtkDevice::start_monitor(uint8_t channel, unsigned width_mhz, const uint8_t address[6]) {
   if (!set_address(address)) return false;
   return set_channel(channel, width_mhz);
+}
+
+bool MtkDevice::refresh_rx_path() {
+  if (!_dma_running || !_fw_loaded || off_bus()) return false;
+  _rx_path_set = false;
+  const bool ok = set_channel(_channel, _width_mhz);
+  rx_ring_commit(_rx_data);
+  rx_ring_commit(_rx_mcu_wa);
+  rx_ring_commit(_rx_mcu);
+  return ok;
+}
+
+bool MtkDevice::recover_from_rx_stall(std::string &error) {
+  if (!is_mt7922() || !_proxy.is_open() || _firmware_dir.empty()) {
+    error = "in-process RX recovery unavailable";
+    return false;
+  }
+  if (off_bus()) {
+    error = kOffBus;
+    return false;
+  }
+  const uint8_t saved_ch = _channel;
+  const unsigned saved_w = _width_mhz;
+  const std::array<uint8_t, 6> saved_mac = _mac;
+
+  std::string stop_err;
+  if (!dma_disable(true, stop_err)) log("rx-stall recovery: " + stop_err);
+  _dma_running = false;
+  _tx_pending_kick = false;
+  _fw_loaded = false;
+  _rx_path_set = false;
+  _sta_iface_up = false;
+  _deferred_rx.clear();
+  _peers.fill(PeerEntry{});
+  _pending_addba.fill(PendingAddba{});
+  _pending_tx_addba.fill(PendingAddba{});
+  _tx_ba_tokens.fill(TxTokenSlot{});
+  _tx_ba_in_flight = 0;
+  _tx_ba_next_slot = 0;
+  _split_amsdu.active = false;
+  _split_amsdu.buf.clear();
+  _mac.fill(0);
+
+  if (!wfsys_reset(error)) return false;
+  if (!driver_own(error)) return false;
+  if (!dma_init(error)) return false;
+  if (!load_firmware(_firmware_dir, error)) return false;
+  if (!mac_init(error)) return false;
+  if (!start_monitor(saved_ch, saved_w, saved_mac.data())) {
+    error = "failed to restore monitor state on ch " + std::to_string(saved_ch);
+    return false;
+  }
+  return true;
 }
 
 bool MtkDevice::set_sniffer(bool enable) {

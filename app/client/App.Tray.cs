@@ -77,8 +77,10 @@ public sealed partial class App
         }
         return requests.Any()
             ? (TrayReceiveState.Waiting, L.T("req.waiting"))
-            : (TrayReceiveState.Idle, NekoDrop.MainWindow.Status(air).Label);
+            : (TrayReceiveState.Idle, air == "off" ? "" : NekoDrop.MainWindow.Status(air).Label);
     }
+
+    internal static string TrayHoverText(string label) => label.Length == 0 ? "nekodrop" : $"nekodrop — {label}";
 
     long _trayTextAt;
 
@@ -99,7 +101,7 @@ public sealed partial class App
             _trayReceiveState = state;
             RefreshTrayIcon();
         }
-        var text = "nekodrop — " + label;
+        var text = TrayHoverText(label);
         if (_tray.Text != text) { _tray.Text = text; _trayTextAt = now; }
     }
 

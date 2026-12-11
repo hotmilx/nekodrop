@@ -104,6 +104,10 @@ public:
   /* Starts raw 802.11 monitor/AWDL reception and hardware ACK for `address`. */
   bool start_monitor(uint8_t channel, unsigned width_mhz, const uint8_t address[6]);
   bool set_channel(uint8_t channel, unsigned width_mhz, uint8_t switch_reason = CH_SWITCH_NORMAL);
+  /* Stage-1 soft RX re-arm (SET_RX_PATH + CHANNEL_SWITCH + RX filter + ring doorbells). */
+  bool refresh_rx_path();
+  /* Stage-2 in-process MT7922 RX stall recovery (WFDMA halt -> WFSYS reset -> reload FW -> re-tune). */
+  bool recover_from_rx_stall(std::string &error);
   bool set_address(const uint8_t address[6]);
   bool set_sniffer(bool enable);
   bool peer_tx_ba_active(const uint8_t mac[6], uint8_t tid = 0) const;
@@ -284,6 +288,7 @@ private:
   uint8_t _channel = 149;
   unsigned _width_mhz = 80;
   std::string _country = "US";
+  std::string _firmware_dir;
   std::array<uint8_t, 6> _mac{};
   std::array<uint8_t, 6> _sta_addr{};
   std::array<uint8_t, 6> _sta_bssid{};

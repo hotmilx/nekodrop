@@ -1289,7 +1289,7 @@ patch_once(
 )
 patch_once(
     main_c,
-    'fixed AWDL address',
+    'getopt(argc, argv, "a:c:nrs:lj:HM:v")',
     '\twhile ((option = getopt(argc, argv, "c:nrs:lj:HM:v")) != -1) {\n',
     '\twhile ((option = getopt(argc, argv, "a:c:nrs:lj:HM:v")) != -1) {\n',
     'main.c getopt -a',

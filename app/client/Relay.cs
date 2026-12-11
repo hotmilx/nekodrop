@@ -18,6 +18,9 @@ public sealed record RelayEnd(string Protocol, string Key, string Name)
 
     public string Serialize() => $"{Protocol}\n{Key}\n{Name}";
 
+    public static bool Supports(string protocol) =>
+        protocol is AirDrop or Mta or LocalSend or Xiaomi || protocol == XiaomiLyraShareEngine.ProtocolName;
+
     public static RelayEnd? Parse(string? s)
     {
         if (string.IsNullOrWhiteSpace(s)) return null;
@@ -109,14 +112,16 @@ public static class Relay
         return false;
     }
 
-    /// <summary>Why this rule cannot work right now ("" when it can): an end's protocol is off.</summary>
+    /// <summary>Why this rule cannot work right now ("" when it can).</summary>
     public static string Blocker(RelayRule rule, Settings s)
     {
         if (rule.From.Same(rule.To)) return L.T("relay.samePair");
+        if (rule.From.Protocol == RelayEnd.LocalSend) return L.T("relay.localSendSource");
         foreach (var end in new[] { rule.From, rule.To })
         {
             if (end.Protocol == RelayEnd.Mta && !s.MtaOn) return L.F("relay.needMta", end.Name);
             if (end.Protocol == RelayEnd.LocalSend && !s.LocalSendOn) return L.F("relay.needLocalSend", end.Name);
+            if (end.Protocol == RelayEnd.Xiaomi && !s.XiaomiShareOn) return L.F("def.protoOff", end.Name, RelayEnd.ProtocolLabel(end.Protocol));
             if (end.Protocol == RelayEnd.AirDrop && !s.Discoverable) return L.F("relay.needAirDrop", end.Name);
         }
         return "";

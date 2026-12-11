@@ -41,7 +41,7 @@ For what "Concurrent" and "On demand" mean, see [Modes](Modes-Concurrent-vs-On-D
 | MT7902 | `mtradio` | Concurrent / On demand | ❌ **5 GHz only** | ✅ Two-way AirDrop and Concurrent Wi-Fi tested by the author |
 | MT7925 / AMD RZ717 | `mtradio` | Concurrent / On demand | ❌ **5 GHz only** | ✅ Two-way AirDrop and 5 GHz Concurrent Wi-Fi tested on hardware |
 | MT7927 / AMD RZ738 (Wi-Fi 7) | `mtradio` | **On demand only** | — | 🧪 Experimental, added in v2.7.7; two-way AirDrop tested on one card, receiving about 9 MB/s |
-| MT7922 / AMD RZ616 | `mtkradio` | Concurrent (experimental) / On demand | ❌ **5 GHz only** | ✅ Two-way AirDrop tested ([#40](https://github.com/zheznanohana/nekodrop/pull/40)); Concurrent is still experimental |
+| MT7922 / AMD RZ616 | \`mtkradio\` | Concurrent / On demand | ❌ **5 GHz only** | **Diamond**: 5 GHz Concurrent verified; two-way AirDrop benchmark exceeded 20 MB/s in both directions ([#387](https://github.com/zheznanohana/nekodrop/pull/387)) |
 | MT7921 / AMD RZ608 | `mtkradio` | **On demand only** | — | 🧪 Experimental; a user has sent a file to an iPhone with an RZ608 ([#338](https://github.com/zheznanohana/nekodrop/issues/338)). Concurrent once caused a blue screen on every boot, so only On demand is allowed ([#72](https://github.com/zheznanohana/nekodrop/issues/72)) |
 
 ### Realtek

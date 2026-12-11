@@ -55,12 +55,12 @@ public:
       }
       if (now - since >= max_pause_us) {
         why = Why::Visit;
-        _visit_until = now + kVisitUS;
+        _visit_until = now + visit_us;
         return toggle(now, false);
       }
       return Action::None;
     }
-    if (now < _visit_until || (since && now - since < kMinBackUS)) return Action::None;
+    if (now < _visit_until || (since && now - since < min_back_us)) return Action::None;
     if (frames - since_window(now, kBusyWindowUS) >= kBusyFrames) {
       why = Why::Busy;
       return toggle(now, true);
@@ -83,6 +83,7 @@ public:
   /* radio_main holds pauses (30 s and 120 s) unless --sta-yield-short: a
    * pause covers a whole AirDrop session (ask, accept, upload). */
   uint64_t idle_us = kIdleWindowUS, max_pause_us = kMaxPauseUS;
+  uint64_t visit_us = kVisitUS, min_back_us = kMinBackUS;
   bool paused = false;
   uint64_t since = 0; /* last change */
   Why why = Why::None;

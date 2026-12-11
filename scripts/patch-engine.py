@@ -781,7 +781,7 @@ if '_own_address' not in text:
 # own announcements never went out and no iPhone listed it.  A few failed sends
 # in a row now reopen the socket on the same interface (at most every 10 s).
 text = mdns.read_text(encoding='utf-8')
-if 'def _reopen_after_failures(' not in text:
+if 'def _reopen_after_failures(' not in text and 'def _mdns_link_failure(' not in text:
     reopen_pairs = [
         (
             'class Announcer:\n',
@@ -839,6 +839,163 @@ if 'def _reopen_after_failures(' not in text:
         text = text.replace(old, new, 1)
     mdns.write_text(text, encoding='utf-8')
     print('mdns.py: reopen the socket after repeated send failures')
+
+# #431: the interface can become unusable before a link-down notification
+# arrives. Back off both sockets (not just reopen attempts) and stop probing
+# the old peers until the socket can send or receive on that interface again.
+text = mdns.read_text(encoding='utf-8')
+if 'def _mdns_link_failure(' not in text:
+    start = text.index('REOPEN_AFTER_FAILURES = 3\n')
+    end = text.index('class Announcer:\n', start)
+    text = text[:start] + '''MDNS_LINK_ERRORS = (10049, 10050, 10051, 10065)
+MDNS_RETRY_MAX_S = 8.0
+
+
+def _mdns_link_failure(owner, error, *, already_retrying=False):
+    if not already_retrying and getattr(error, 'winerror', None) not in MDNS_LINK_ERRORS:
+        return False
+    previous = getattr(owner, '_mdns_retry_delay', 0.0)
+    delay = min(previous * 2 if previous else 1.0, MDNS_RETRY_MAX_S)
+    owner._mdns_retry_delay = delay
+    owner._mdns_retry_at = time.monotonic() + delay
+    if not previous:
+        logging.warning('mdns: interface %d unavailable; pausing discovery: %s',
+                        owner.interface_index, error)
+    return True
+
+
+def _mdns_link_works(owner):
+    if getattr(owner, '_mdns_retry_delay', 0.0):
+        logging.info('mdns: interface %d is responding again', owner.interface_index)
+        owner._mdns_retry_delay = 0.0
+        owner._mdns_retry_at = None
+
+
+def _mdns_retry_socket(owner, timeout, wait):
+    due = getattr(owner, '_mdns_retry_at', None)
+    if due is None:
+        return True
+    remaining = due - time.monotonic()
+    if remaining > 0:
+        wait(min(remaining, QUERY_PERIOD_S))
+        return False
+    fresh = None
+    try:
+        fresh = open_socket(owner.interface_index)
+        fresh.settimeout(timeout)
+    except OSError as error:
+        if fresh is not None:
+            fresh.close()
+        _mdns_link_failure(owner, error, already_retrying=True)
+        return False
+    old, owner.sock = owner.sock, fresh
+    old.close()
+    # Keep the accumulated delay until IO succeeds; merely opening a socket
+    # does not mean this interface has a usable route.
+    owner._mdns_retry_at = None
+    return True
+
+
+''' + text[end:]
+    mdns_backoff_pairs = [
+        (
+            '    def poll(self):\n',
+            '    @property\n'
+            '    def link_faulted(self):\n'
+            "        return bool(getattr(self, '_mdns_retry_delay', 0.0))\n\n"
+            '    def poll(self):\n',
+        ),
+        (
+            '        if time.monotonic() - self._last_asked >= QUERY_PERIOD_S:\n',
+            '        if not _mdns_retry_socket(self, QUERY_PERIOD_S, time.sleep):\n'
+            '            return {}\n'
+            '        if time.monotonic() - self._last_asked >= QUERY_PERIOD_S:\n',
+        ),
+        (
+            "                self._send_failures = 0\n"
+            "            except OSError as error:\n"
+            "                logging.warning('mdns: query failed: %s', error)\n"
+            '                _reopen_after_failures(self, error, QUERY_PERIOD_S)\n',
+            '                _mdns_link_works(self)\n'
+            '            except OSError as error:\n'
+            '                if _mdns_link_failure(self, error):\n'
+            '                    return {}\n'
+            "                logging.warning('mdns: query failed: %s', error)\n",
+        ),
+        (
+            "        except OSError as error:\n"
+            "            logging.warning('mdns: receive failed: %s', error)\n"
+            "            time.sleep(MIN_REPLY_GAP_S)\n"
+            "            return self.instances.located()\n",
+            "        except OSError as error:\n"
+            "            if _mdns_link_failure(self, error):\n"
+            "                return {}\n"
+            "            logging.warning('mdns: receive failed: %s', error)\n"
+            "            time.sleep(MIN_REPLY_GAP_S)\n"
+            "            return self.instances.located()\n",
+        ),
+        (
+            "            self.heard += bool(response_records(packet))\n",
+            "            _mdns_link_works(self)\n"
+            "            self.heard += bool(response_records(packet))\n",
+        ),
+        (
+            '        try:\n'
+            '            self.sock.sendto(packet, target)\n'
+            '            self._send_failures = 0\n'
+            '        except OSError as error:\n'
+            "            logging.warning('mdns: send failed: %s', error)\n"
+            '            _reopen_after_failures(self, error, ANNOUNCE_PERIOD_S)\n',
+            "        if getattr(self, '_mdns_retry_at', None) is not None:\n"
+            '            return\n'
+            '        try:\n'
+            '            self.sock.sendto(packet, target)\n'
+            '            _mdns_link_works(self)\n'
+            '        except OSError as error:\n'
+            '            if not self.stopping.is_set() and not _mdns_link_failure(self, error):\n'
+            "                logging.warning('mdns: send failed: %s', error)\n",
+        ),
+        (
+            "        except OSError as error:\n"
+            '            if not self.stopping.is_set():\n'
+            "                logging.warning('mdns: receive failed: %s', error)\n"
+            "                time.sleep(MIN_REPLY_GAP_S)\n"
+            "            return False\n",
+            "        except OSError as error:\n"
+            "            if not self.stopping.is_set() and not _mdns_link_failure(self, error):\n"
+            "                logging.warning('mdns: receive failed: %s', error)\n"
+            "                self.stopping.wait(MIN_REPLY_GAP_S)\n"
+            "            return False\n",
+        ),
+        (
+            "        names = self.service.names()\n",
+            "        _mdns_link_works(self)\n"
+            "        names = self.service.names()\n",
+        ),
+        (
+            "        while not self.stopping.is_set():\n"
+            "            now = time.monotonic()\n",
+            "        while not self.stopping.is_set():\n"
+            "            if not _mdns_retry_socket(self, ANNOUNCE_PERIOD_S, self.stopping.wait):\n"
+            "                continue\n"
+            "            now = time.monotonic()\n",
+        ),
+        (
+            "                self._send(announcement)\n"
+            "                last_announce = now\n"
+            "            asked = self._asked()\n",
+            "                self._send(announcement)\n"
+            "                last_announce = now\n"
+            "                if getattr(self, '_mdns_retry_at', None) is not None:\n"
+            "                    continue\n"
+            "            asked = self._asked()\n",
+        ),
+    ]
+    for old, new in mdns_backoff_pairs:
+        if text.count(old) != 1:
+            sys.exit(f'mdns.py interface retry: {old[:60]!r} moved; update patch-engine.py')
+        text = text.replace(old, new, 1)
+    mdns.write_text(text, encoding='utf-8')
 
 # Link sharing & media format support:
 # - Extract http(s) URLs from AirDrop Ask Items even when an app (e.g. Bilibili,
@@ -2867,3 +3024,196 @@ _hook('engine.py', [
     ),
 ], 'preserveTimestamps', 'engine preserveTimestamps setting and stored event metadata')
 
+
+# Faster iPhone AirDrop discovery and beacon cold-start:
+# - Pass NEKODROP_BEACON_PARENT_PID so airdrop-beacon.ps1 skips WMI Get-CimInstance.
+# - Immediately retry /Discover once after 150 ms when iOS sharingd closes the
+#   very first post-wake TLS connection (RemoteDisconnected) before responding,
+#   avoiding a wasted 2.0 s PROBE_PAUSE_SECONDS wait on every fresh discovery.
+# - Align next_probe to 3.5 s (past the 2.5 s BLE OFF gap) when ConnectionRefused
+#   triggers a BLE repulse instead of probing prematurely while BLE is off.
+_hook('sender.py', [
+    (
+        "            env['NEKODROP_BEACON_MODE'] = self._mode_file" + NL,
+        "            env['NEKODROP_BEACON_MODE'] = self._mode_file" + NL +
+        "            env['NEKODROP_BEACON_PARENT_PID'] = str(os.getpid())" + NL,
+    ),
+], 'NEKODROP_BEACON_PARENT_PID', 'pass parent PID to airdrop-beacon.ps1')
+
+_hook('engine.py', [
+    (
+        'BEACON_RESUME_AFTER_S = 5.0  # nekodrop: quiet time before it comes back' + NL,
+        'BEACON_RESUME_AFTER_S = 5.0  # nekodrop: quiet time before it comes back' + NL +
+        'DISCOVER_WARMUP_RETRY_S = 0.15  # nekodrop: fast retry on first iOS RemoteDisconnected' + NL +
+        'REPULSE_PROBE_WAIT_S = 3.5  # nekodrop: wait past 2.5 s BLE OFF gap before re-probing' + NL,
+    ),
+    (
+        NL.join([
+            '    def _probe(self, key, peer, scope, stop):',
+            '        try:',
+            '            found = sender.receiver_identity(peer.address, peer.port, scope, self.context)',
+            '        except sender.Unwilling as error:',
+            "            logging.info('a receiver at %s refuses this computer: %s', peer.address, error)",
+            '            found = None',
+            '        except sender.Unreachable as error:',
+            "            logging.info('a receiver at %s does not answer yet: %s', peer.address, error)",
+            '            found = False',
+            "            if not stop.is_set() and ('10061' in str(error) or 'refused' in str(error).lower()):",
+            "                self.repulse_beacon('refused')",
+            '        with self._lock:',
+            '            peer.probing = False',
+            '            # None is a receiver that keeps its name for those it knows, or',
+            '            # would not have our certificate at all.',
+            '            peer.shy = found is None',
+            '            peer.next_probe = time.monotonic() + (',
+            '                UNWILLING_PAUSE_SECONDS if peer.shy else PROBE_PAUSE_SECONDS)',
+            '            still_there = self._peers.get(key) is peer and not stop.is_set()',
+            '            if found and still_there:',
+            '                peer.name, peer.model = found',
+        ]),
+        NL.join([
+            '    def _probe(self, key, peer, scope, stop):',
+            '        pulsed = False',
+            '        found = False',
+            '        for attempt in range(2):',
+            '            try:',
+            '                found = sender.receiver_identity(peer.address, peer.port, scope, self.context)',
+            '                break',
+            '            except sender.Unwilling as error:',
+            "                logging.info('a receiver at %s refuses this computer: %s', peer.address, error)",
+            '                found = None',
+            '                break',
+            '            except sender.Unreachable as error:',
+            '                err_s = str(error).lower()',
+            '                # iOS sharingd frequently drops the first /Discover right after BLE wake',
+            '                # and answers within ~100 ms on an immediate second TLS connection.',
+            "                if attempt == 0 and not stop.is_set() and ('remote end closed' in err_s or 'remotedisconnected' in err_s):",
+            "                    logging.info('a receiver at %s closed warmup /Discover; retrying in %d ms',",
+            '                                 peer.address, int(DISCOVER_WARMUP_RETRY_S * 1000))',
+            '                    if not stop.wait(DISCOVER_WARMUP_RETRY_S):',
+            '                        continue',
+            "                logging.info('a receiver at %s does not answer yet: %s', peer.address, error)",
+            '                found = False',
+            "                if not stop.is_set() and ('10061' in err_s or 'refused' in err_s):",
+            "                    pulsed = bool(self.repulse_beacon('refused'))",
+            '                break',
+            '        with self._lock:',
+            '            peer.probing = False',
+            '            # None is a receiver that keeps its name for those it knows, or',
+            '            # would not have our certificate at all.',
+            '            peer.shy = found is None',
+            '            pause = (UNWILLING_PAUSE_SECONDS if peer.shy else',
+            '                     (REPULSE_PROBE_WAIT_S if pulsed else PROBE_PAUSE_SECONDS))',
+            '            peer.next_probe = time.monotonic() + pause',
+            '            still_there = self._peers.get(key) is peer and not stop.is_set()',
+            '            if found and still_there:',
+            '                peer.name, peer.model = found',
+        ]),
+    ),
+], 'DISCOVER_WARMUP_RETRY_S = 0.15', 'fast /Discover warmup retry and BLE probe alignment')
+
+text = engine.read_text(encoding='utf-8')
+if "getattr(browser, 'link_faulted', False)" not in text:
+    old = '''                        self._reconcile(browser.instances.devices(PEER_SILENCE_SECONDS),
+                                        scope, stop)'''
+    new = '''                        peers = ({} if getattr(browser, 'link_faulted', False) is True
+                                 else browser.instances.devices(PEER_SILENCE_SECONDS))
+                        self._reconcile(peers, scope, stop)'''
+    if text.count(old) != 1:
+        sys.exit('engine.py interface retry: peer reconciliation moved; update patch-engine.py')
+    engine.write_text(text.replace(old, new, 1), encoding='utf-8')
+
+
+# Outbound AirDrop FileIcon preview: accept an optional pre-encoded JP2/JPEG
+# thumbnail (base64 in the {"do": "send", "icon": ...} command from the client)
+# and attach it as FileIcon in POST /Ask so iPhone / Mac accept prompts display
+# a thumbnail preview without adding image dependencies to the bundled Python.
+_hook('sender.py', [
+    (
+        'def ask_body(sender_name, files, transfer_id):' + NL +
+        '    """The request to send, with the keys an iPhone\'s own has, less its Apple' + NL +
+        '    identity and its preview picture."""' + NL +
+        '    return {' + NL,
+        'FILE_ICON_MAX_BYTES = 98304' + NL +
+        NL +
+        NL +
+        'def ask_body(sender_name, files, transfer_id, file_icon=None):' + NL +
+        '    """The request to send, with the keys an iPhone\'s own has, optionally' + NL +
+        '    carrying an Apple-native FileIcon preview thumbnail."""' + NL +
+        '    body = {' + NL,
+    ),
+    (
+        "        'ConvertMediaFormats': False," + NL +
+        '    }' + NL +
+        NL +
+        NL +
+        'def _blocks(path):' + NL,
+        "        'ConvertMediaFormats': False," + NL +
+        '    }' + NL +
+        '    if isinstance(file_icon, (bytes, bytearray)) and 16 <= len(file_icon) <= FILE_ICON_MAX_BYTES:' + NL +
+        "        body['FileIcon'] = bytes(file_icon)" + NL +
+        '    return body' + NL +
+        NL +
+        NL +
+        'def _blocks(path):' + NL,
+    ),
+    (
+        'def deliver(address, port, scope, context, sender_name, files, watch=None):' + NL,
+        'def deliver(address, port, scope, context, sender_name, files, watch=None, file_icon=None):' + NL,
+    ),
+    (
+        '        status, answer = post_plist(connection, \'/Ask\',' + NL +
+        '                                    ask_body(sender_name, files, transfer_id))' + NL,
+        '        status, answer = post_plist(connection, \'/Ask\',' + NL +
+        '                                    ask_body(sender_name, files, transfer_id, file_icon=file_icon))' + NL,
+    ),
+], 'FILE_ICON_MAX_BYTES = 98304', 'outbound FileIcon preview in /Ask')
+
+_hook('engine.py', [
+    (
+        NL + 'import secrets' + NL,
+        NL + 'import base64' + NL + 'import secrets' + NL,
+    ),
+    (
+        '    def start(self, key, peer_key, paths, scope, urls=None):' + NL,
+        '    def start(self, key, peer_key, paths, scope, urls=None, file_icon=None):' + NL,
+    ),
+    (
+        '        threading.Thread(target=self._run, args=(watch, peer, files, scope, valid_urls),' + NL,
+        '        threading.Thread(target=self._run, args=(watch, peer, files, scope, valid_urls, file_icon),' + NL,
+    ),
+    (
+        '    def _run(self, watch, peer, files, scope, urls=None):' + NL,
+        '    def _run(self, watch, peer, files, scope, urls=None, file_icon=None):' + NL,
+    ),
+    (
+        '                return sender.deliver(target.address, target.port, scope, self.context,' + NL +
+        '                                      self.settings.name, files, watch)' + NL,
+        '                if file_icon:' + NL +
+        '                    return sender.deliver(target.address, target.port, scope, self.context,' + NL +
+        '                                          self.settings.name, files, watch, file_icon=file_icon)' + NL +
+        '                return sender.deliver(target.address, target.port, scope, self.context,' + NL +
+        '                                      self.settings.name, files, watch)' + NL,
+    ),
+    (
+        "        elif do == 'send':" + NL +
+        "            urls = [str(u) for u in command.get('urls') or []]" + NL +
+        "            self.sending.start(str(command.get('id')), command.get('peer')," + NL +
+        "                               [str(path) for path in command.get('files') or []]," + NL +
+        '                               self.scope, urls=urls or None)' + NL,
+        "        elif do == 'send':" + NL +
+        "            urls = [str(u) for u in command.get('urls') or []]" + NL +
+        '            file_icon = None' + NL +
+        "            raw_icon = command.get('icon')" + NL +
+        '            if isinstance(raw_icon, str) and 16 <= len(raw_icon) <= 140000:' + NL +
+        '                try:' + NL +
+        '                    decoded_icon = base64.b64decode(raw_icon, validate=True)' + NL +
+        '                    if 16 <= len(decoded_icon) <= sender.FILE_ICON_MAX_BYTES:' + NL +
+        '                        file_icon = decoded_icon' + NL +
+        '                except Exception:' + NL +
+        '                    file_icon = None' + NL +
+        "            self.sending.start(str(command.get('id')), command.get('peer')," + NL +
+        "                               [str(path) for path in command.get('files') or []]," + NL +
+        '                               self.scope, urls=urls or None, file_icon=file_icon)' + NL,
+    ),
+], 'decoded_icon = base64.b64decode', 'engine send command optional base64 FileIcon')

@@ -209,6 +209,10 @@ public sealed class AppModel : Observable
     bool _xiaomiOn;
     /// <summary>Experimental Xiaomi Share QR receiver is enabled.</summary>
     public bool XiaomiOn { get => _xiaomiOn; set => Set(ref _xiaomiOn, value); }
+    bool _quickShareOn, _huaweiShareOn, _otherProtocolOn;
+    public bool QuickShareOn { get => _quickShareOn; set => Set(ref _quickShareOn, value); }
+    public bool HuaweiShareOn { get => _huaweiShareOn; set => Set(ref _huaweiShareOn, value); }
+    public bool OtherProtocolOn { get => _otherProtocolOn; set => Set(ref _otherProtocolOn, value); }
     /// <summary>Experimental Apple &lt;-&gt; Android relay mode enabled.</summary>
     public bool RelayOn { get => _mtaRelay; set => Set(ref _mtaRelay, value); }
 }

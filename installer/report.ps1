@@ -1,4 +1,4 @@
-﻿# nekodrop diagnostic report: everything a bug report needs, in one file.
+# nekodrop diagnostic report: everything a bug report needs, in one file.
 # Start menu -> "nekodrop - diagnostic report", the tray menu, or run this.
 # Needs administrator rights (the service's logs and the driver state are
 # readable by administrators only); it asks for them itself.
@@ -31,7 +31,7 @@ Set-StrictMode -Off
 #
 # The supported IDs are iwxradio/src/cards.h's kDeviceIds, the register
 # proxy's INF and install.ps1's check: keep them in step.
-$SupportedIntelIds = @('43F0', 'A0F0', '02F0', '06F0', '34F0', '3DF0', '4DF0', '2723', '2725', '7A70', '7AF0', '51F0', '51F1', '54F0', '7F70', '7740', 'A840', '7E40')
+$SupportedIntelIds = @('43F0', 'A0F0', '02F0', '06F0', '34F0', '3DF0', '4DF0', '2723', '2725', '7A70', '7AF0', '51F0', '51F1', '54F0', '7F70', '7740', 'A840', '7E40', 'E440')
 # Known Wi-Fi chips, 'vendor:device' -> kind, name. Used to name the chip and to
 # find a card that has no driver (it is then no network adapter). Never used to
 # call a device wireless by its vendor alone: Intel and Realtek make Ethernet
@@ -45,7 +45,7 @@ $WifiChips = @{
   # BE201-class FM radio are experimental (Concurrent and on-demand).
   '8086:272B' = @('intel-be-exp', 'Intel BE200 (Wi-Fi 7)')
   '8086:A840' = @('intel-be-exp', 'Intel BE201 (Wi-Fi 7, CNVi)')
-  '8086:E440' = @('intel-be', 'Intel Wi-Fi 7 (CNVi)')
+  '8086:E440' = @('supported', 'Intel AX211 (Panther Lake GF)')
   '8086:E340' = @('intel-be', 'Intel Wi-Fi 7 (CNVi)')
   '8086:D340' = @('intel-be', 'Intel Wi-Fi 7 (CNVi)')
   # Realtek (Linux rtw88/rtw89 device IDs). RTL8852BE/RTL8852CE are natively
@@ -94,6 +94,9 @@ $WifiChips = @{
   '14E4:4331' = @('bcm', 'Broadcom BCM4331')
   '14E4:4353' = @('bcm', 'Broadcom BCM43224')
   '14E4:4357' = @('bcm', 'Broadcom BCM43225')
+  # TP-Link USB adapters (Realtek silicon under TP-Link's own USB VID), driven
+  # over libusb/WinUSB. The RTL8832CU is the C8852C die the RTL backend runs.
+  '2357:0150' = @('supported-rtl-usb', 'TP-Link RTL8832CU (USB)')
 }
 # kind -> what the report says, and a hint for the reader (may be empty).
 $WifiKinds = @{
@@ -103,6 +106,7 @@ $WifiKinds = @{
   'supported-mt7927' = @('supported by nekodrop (experimental, on-demand AirDrop; built-in MediaTek MT7927 backend)', 'Windows keeps Wi-Fi normally; nekodrop takes the card only during AirDrop transfers. Please post a diagnostic report in an issue whether it works or not.')
   'supported-rtl' = @('supported by nekodrop (on-demand AirDrop, built-in RTL8852BE/RTL8852CE backend)', 'Windows keeps Wi-Fi normally; nekodrop takes the card only during AirDrop transfers.')
   'supported-rtw89' = @('supported by nekodrop (on-demand AirDrop, built-in RTL8922AE backend)', 'Windows keeps Wi-Fi normally; nekodrop takes the card only during AirDrop transfers.')
+  'supported-rtl-usb' = @('supported by nekodrop (on-demand AirDrop, USB WinUSB backend)', 'Windows keeps Wi-Fi normally; nekodrop takes the adapter only during AirDrop transfers.')
   'intel-fw'      = @('not supported: its firmware is not shipped upstream', 'nekodrop runs the Intel cards whose firmware ForbiddenItlwm ships (API 68); this one has none there.')
   'intel-be-exp'  = @('supported by nekodrop (experimental, Concurrent Wi-Fi beside AirDrop or on-demand, not yet run on a real card)', 'Joins Wi-Fi beside AirDrop or runs on demand while Windows keeps Wi-Fi. Please post a diagnostic report in an issue whether it works or not.')
   'intel-be211'   = @('not supported: Intel BE211 uses an unported WH radio', 'The BE211 needs different firmware from the BE201 despite sharing PCI ID 8086:A840.')
@@ -116,10 +120,13 @@ $WifiKinds = @{
   'other'         = @('not supported: unrecognized wireless adapter', '')
 }
 $WifiVendors = @{ '8086' = 'Intel'; '10EC' = 'Realtek'; '14C3' = 'MediaTek'; '17CB' = 'Qualcomm'; '168C' = 'Qualcomm Atheros'; '14E4' = 'Broadcom'
-                  '0BDA' = 'Realtek'; '0E8D' = 'MediaTek'; '148F' = 'MediaTek (Ralink)'; '0CF3' = 'Qualcomm Atheros'; '8087' = 'Intel' }
+                  '0BDA' = 'Realtek'; '0E8D' = 'MediaTek'; '148F' = 'MediaTek (Ralink)'; '0CF3' = 'Qualcomm Atheros'; '8087' = 'Intel'; '2357' = 'TP-Link' }
 
 # A840 covers both the ported FM radio and the unported BE211 WH radio.
 function Test-UnportedBe211([string]$InstanceId, [string]$FriendlyName) {
+  if ($InstanceId -match '^PCI\\VEN_8086&DEV_E440(?=&|\\|$)') {
+    return ($InstanceId -notmatch '^PCI\\VEN_8086&DEV_E440&SUBSYS_00948086(?=&|\\|$)')
+  }
   return ($FriendlyName -match '\bBE211\b' -and $InstanceId -match '^PCI\\VEN_8086&DEV_A840(?=&|\\|$)')
 }
 
@@ -131,7 +138,14 @@ function Classify-WifiCard([string]$InstanceId, [string]$FriendlyName = '') {
   if ($id -match '^PCI\\VEN_([0-9A-F]{4})&DEV_([0-9A-F]{4})(?:&|\\|$)') { $vendor = $Matches[1]; $device = $Matches[2] }
   elseif ($id -match '^USB\\VID_([0-9A-F]{4})&PID_([0-9A-F]{4})(?:&|\\|$)') { $vendor = $Matches[1]; $device = $Matches[2] }
   $kind = 'other'; $chip = ''
-  if ($bus -eq 'USB') { $kind = 'usb' }
+  if ($bus -eq 'USB') {
+    # A USB adapter nekodrop drives (its ID is in the table with a supported
+    # kind); every other USB adapter stays unsupported.
+    $key = $vendor + ':' + $device
+    if ($vendor -and $WifiChips.ContainsKey($key) -and $WifiChips[$key][0] -like 'supported*') {
+      $kind = $WifiChips[$key][0]; $chip = $WifiChips[$key][1]
+    } else { $kind = 'usb' }
+  }
   elseif ($bus -eq 'PCI' -and $vendor) {
     $key = $vendor + ':' + $device
     # 8086:7740 carries AX203, AX211 or a Wi-Fi 7 module; Intel's driver names it (#30).
@@ -161,7 +175,7 @@ function Classify-WifiCard([string]$InstanceId, [string]$FriendlyName = '') {
 # or $null for nekodrop's own INF, another chip's, or a non-network INF.
 function Format-VendorInf([string]$Text, [string]$Name, [string]$HardwareId) {
   if (-not $Text -or -not $HardwareId -or $Text -notmatch ('(?i)' + [regex]::Escape($HardwareId) + '(?![0-9a-f])')) { return $null }
-  if ($Text -match '(?i)winawdl_regproxy|nekodrop-wlan|winairdrop project') { return $null }
+  if ($Text -match '(?i)winawdl_regproxy|nekodrop-wlan|nekodrop_winusb|winairdrop project') { return $null }
   if ($Text -notmatch '(?im)^\s*Class\s*=\s*"?Net"?\s*(;.*)?$') { return $null }
   $ver = if ($Text -match '(?im)^\s*DriverVer\s*=\s*[^,\r\n]*,\s*([0-9.]+)') { $Matches[1] } else { '?' }
   return "$Name (version $ver)"
@@ -176,13 +190,14 @@ function Get-VendorInfsForCard([string]$HardwareId) {
 
 function Test-KnownWifiId([string]$InstanceId) {
   $c = Classify-WifiCard $InstanceId
+  if ($c.Bus -eq 'USB') { return ($c.Kind -like 'supported*') }
   if ($c.Bus -ne 'PCI') { return $false }
   return ($c.Kind -eq 'supported' -or $WifiChips.ContainsKey($c.VendorId + ':' + $c.DeviceId))
 }
 
 function Select-SupportedWifiCard($Devices) {
   foreach ($dev in $Devices) {
-    if ($dev.InstanceId -notlike 'PCI\*') { continue }
+    if ($dev.InstanceId -notlike 'PCI\*' -and $dev.InstanceId -notlike 'USB\*') { continue }
     $kind = (Classify-WifiCard $dev.InstanceId $dev.FriendlyName).Kind
     if ($kind -like 'supported*' -or $kind -eq 'intel-be-exp') { return $dev }
   }
@@ -459,6 +474,8 @@ if ($SelfTest) {
     @('PCI\VEN_17CB&DEV_1103&SUBSYS_010817CB\4&1', 'qcom', 'Qualcomm WCN6855 (FastConnect 6800/6900)'),
     @('PCI\VEN_168C&DEV_003E&SUBSYS_3212144F\4&1', 'qcom', 'Qualcomm Atheros QCA6174'),
     @('PCI\VEN_14E4&DEV_43A0&SUBSYS_0000106B\4&1', 'bcm', 'Broadcom BCM4360'),
+    @('USB\VID_2357&PID_0150\00E04C000001', 'supported-rtl-usb', 'TP-Link RTL8832CU (USB)'),
+    @('usb\vid_2357&pid_0150&rev_0100', 'supported-rtl-usb', 'TP-Link RTL8832CU (USB)'),
     @('USB\VID_0BDA&PID_8812\00E04C000001', 'usb', 'Realtek 8812 (not in nekodrop''s table)'),
     @('PCI\VEN_1AE0&DEV_1234&SUBSYS_00001AE0\4&1', 'other', 'vendor 1AE0 1234 (not in nekodrop''s table)')
   )
@@ -466,6 +483,15 @@ if ($SelfTest) {
     $r = Classify-WifiCard $c[0] $c[3]
     if ($r.Kind -ne $c[1] -or $r.Chip -ne $c[2] -or -not $r.Status) { $fail += "$($c[0]): got $($r.Kind) / $($r.Chip), want $($c[1]) / $($c[2])" }
   }
+  # The supported USB adapter is selected; unsupported USB and 5-digit PIDs are not.
+  $usbOk = [pscustomobject]@{ InstanceId = 'USB\VID_2357&PID_0150\00E04C000001'; FriendlyName = 'TP-Link RTL8832CU Wireless LAN 802.11ac USB NIC' }
+  $usbNo = [pscustomobject]@{ InstanceId = 'USB\VID_0BDA&PID_8812\1'; FriendlyName = 'Realtek 8812AU' }
+  $usbBad = [pscustomobject]@{ InstanceId = 'USB\VID_2357&PID_01500\1'; FriendlyName = 'TP-Link RTL8832CU' }
+  if ((Select-SupportedWifiCard @($usbNo, $usbBad, $usbOk)) -ne $usbOk) { $fail += 'expected only the RTL8832CU as the supported USB adapter' }
+  if (Test-KnownWifiId 'USB\VID_2357&PID_01500\1') { $fail += '5-digit PID_01500 matched as a known Wi-Fi ID' }
+  if (-not (Test-KnownWifiId 'USB\VID_2357&PID_0150')) { $fail += '2357:0150 not found as Wi-Fi by its ID' }
+  $usbCard = Classify-WifiCard 'USB\VID_2357&PID_0150\00E04C000001'
+  if ($usbCard.Status -notmatch 'on-demand' -or $usbCard.Status -notmatch 'WinUSB') { $fail += "2357:0150 status missing on-demand/WinUSB: $($usbCard.Status)" }
   $a840Id = 'PCI\VEN_8086&DEV_A840&SUBSYS_00E48086&REV_10\3&1'
   $be201 = [pscustomobject]@{ InstanceId = $a840Id; FriendlyName = 'Intel(R) Wi-Fi 7 BE201 320MHz' }
   $be211 = [pscustomobject]@{ InstanceId = $a840Id; FriendlyName = 'Intel(R) Wi-Fi 7 BE211 320MHz' }
@@ -486,8 +512,10 @@ if ($SelfTest) {
   if ($rtw89Card.Status -notmatch 'on-demand' -or $rtw89Card.Status -notmatch 'RTL8922AE') { $fail += "10EC:8922 status missing on-demand/RTL8922AE: $($rtw89Card.Status)" }
   foreach ($d in $SupportedIntelIds) {
     $kind = if ($d -eq 'A840') { 'intel-be-exp' } else { 'supported' }
-    if ((Classify-WifiCard "PCI\VEN_8086&DEV_$d").Kind -ne $kind) { $fail += "8086:$d not classified as $kind" }
+    $id = if ($d -eq 'E440') { 'PCI\VEN_8086&DEV_E440&SUBSYS_00948086' } else { "PCI\VEN_8086&DEV_$d" }
+    if ((Classify-WifiCard $id).Kind -ne $kind) { $fail += "8086:$d not classified as $kind" }
   }
+  if ((Classify-WifiCard 'PCI\VEN_8086&DEV_E440&SUBSYS_01148086').Kind -ne 'intel-be211') { $fail += 'E440 WH must report as unsupported' }
   # Ethernet chips must never be taken for Wi-Fi by their ID.
   foreach ($eth in 'PCI\VEN_10EC&DEV_8168', 'PCI\VEN_10EC&DEV_8125', 'PCI\VEN_8086&DEV_15F3', 'PCI\VEN_8086&DEV_15BC', 'PCI\VEN_14E4&DEV_16B1') {
     if (Test-KnownWifiId $eth) { $fail += "$eth is Ethernet but listed as Wi-Fi" }
@@ -940,7 +968,7 @@ W ''
 if ($card) {
   W "- Device: $($card.FriendlyName), status $($card.Status), class $($card.Class)"
   W "- Hardware ID: ``$(($card.InstanceId -split '\\')[1])``"
-  if ($card.InstanceId -match '^PCI\\VEN_8086&DEV_A840(?=&|\\|$)') {
+  if ($card.InstanceId -match '^PCI\\VEN_8086&DEV_A840(?=&|\\|$)' -or $card.InstanceId -match '^USB\\VID_2357&PID_0150(?=&|\\|$)') {
     $c = Classify-WifiCard $card.InstanceId $card.FriendlyName
     W "- Chip: $($c.Chip); $($c.Status)"
   }
@@ -952,7 +980,9 @@ if ($card) {
   if ($problemStatus) { W ("- Problem status: 0x{0:X8}" -f ([int64]$problemStatus -band 0xFFFFFFFF)) }
   W "- Vendor driver to give it back to: $(if ($config -and $config.VendorInf) { Split-Path $config.VendorInf -Leaf } else { 'not recorded' })"
   # None here means Windows has no driver to take the card back when nekodrop lets go of it.
-  $vendorPkgs = @(Try-Get { Get-VendorInfsForCard ('PCI\' + ((($card.InstanceId -split '\\')[1]) -replace '&SUBSYS.*$', '')) } | Where-Object { $_ })
+  $hwBus = ($card.InstanceId -split '\\')[0]
+  $hwBase = ($card.InstanceId -split '\\')[1] -replace '&SUBSYS.*$', ''
+  $vendorPkgs = @(Try-Get { Get-VendorInfsForCard ($hwBus + '\' + $hwBase) } | Where-Object { $_ })
   W "- Vendor driver packages for this card in the driver store: $(if ($vendorPkgs.Count) { $vendorPkgs -join '; ' } else { 'none (Windows has no Wi-Fi driver for this card: install it from the PC maker or Windows Update)' })"
   # Windows' own record of the card's driver installs and start failures.
   $devId = ($card.InstanceId -split '\\')[1] -replace '&SUBSYS.*$', ''

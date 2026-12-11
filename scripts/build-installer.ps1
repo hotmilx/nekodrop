@@ -80,6 +80,8 @@ if ((Get-Command cargo -ErrorAction SilentlyContinue) -and (Test-Path "$wd\Cargo
   if ($LASTEXITCODE -ne 0) { throw 'appleid patch failed' }
   Push-Location $wd
   try {
+    cargo test --release --locked -q -p wirdrop-appleid aidc::tests::classifies_certificate_connection_failure
+    if ($LASTEXITCODE -ne 0) { throw 'appleid certificate transport test failed' }
     cargo build --release --locked -q -p wirdrop-appleid
     if ($LASTEXITCODE -ne 0) { throw 'appleid build failed' }
     cargo build --release --locked -q -p wirdrop-appleid-anisette --target i686-pc-windows-msvc
@@ -93,8 +95,11 @@ if ((Get-Command cargo -ErrorAction SilentlyContinue) -and (Test-Path "$wd\Cargo
 & "$repo\driver\regproxy\build.ps1" | Out-Null
 New-Item -ItemType Directory -Force "$stage\driver" | Out-Null
 Copy-Item "$repo\driver\regproxy\build\winawdl_regproxy.inf", "$repo\driver\regproxy\build\winawdl_regproxy.dll" "$stage\driver\"
+# WinUSB proxy for the USB Realtek cards (RTL8832CU): static INF, system winusb.sys.
+Copy-Item "$repo\driver\winusb\nekodrop_winusb.inf" "$stage\driver\"
 $now = Get-Date
 & $tools.StampInf -f "$stage\driver\winawdl_regproxy.inf" -d * -v "0.1.$(($now - [datetime]'2026-01-01').Days).$($now.Hour * 60 + $now.Minute)" | Out-Null
+& $tools.StampInf -f "$stage\driver\nekodrop_winusb.inf" -d * -v "0.1.$(($now - [datetime]'2026-01-01').Days).$($now.Hour * 60 + $now.Minute)" | Out-Null
 & $tools.Inf2Cat "/driver:$stage\driver" /os:10_X64 /uselocaltime | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "Inf2Cat failed ($LASTEXITCODE)" }
 

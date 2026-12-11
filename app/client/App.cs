@@ -259,13 +259,34 @@ public sealed partial class App : Application
         _appleIdTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMinutes(2) };
         _appleIdTimer.Tick += async (_, _) =>
         {
-            _appleIdTimer.Interval = TimeSpan.FromHours(12);
-            if (!Settings.AppleIdOn || AppleIdentity.Source != "appleid") return;
+            _appleIdTimer.Stop();
             var before = AppleIdentity.CertificateUntil;
-            var result = await AppleIdSession.Refresh();
-            if (result == 0 && AppleIdentity.CertificateUntil != before) RestartEngine();
+            try
+            {
+                if (!Settings.AppleIdOn || AppleIdentity.Source != "appleid") return;
+                var result = await AppleIdSession.Refresh();
+                if (result == 0 && AppleIdentity.CertificateUntil != before)
+                {
+                    _settings?.ShowIdentity();
+                    RestartEngine();
+                }
+            }
+            finally
+            {
+                _appleIdTimer.Interval = Settings.AppleIdOn && AppleIdentity.Source == "appleid" && !AppleIdentity.Present
+                    ? TimeSpan.FromMinutes(15) : TimeSpan.FromHours(12);
+                _appleIdTimer.Start();
+            }
         };
         _appleIdTimer.Start();
+    }
+
+    internal void RetryPendingAppleId()
+    {
+        if (_appleIdTimer is not { } timer || AppleIdentity.Source != "appleid" || AppleIdentity.Present) return;
+        timer.Stop();
+        timer.Interval = TimeSpan.FromMinutes(2);
+        timer.Start();
     }
 
     /// <summary>Who can send to this PC, from the AirDrop mark: "off", "contacts" or "everyone".</summary>
@@ -297,9 +318,14 @@ public sealed partial class App : Application
         Model.XiaomiOn = Settings.XiaomiShareOn;
         Model.RelayOn = Settings.RelayOn;
         Model.LocalSendOn = Settings.LocalSendOn;
+        Model.QuickShareOn = Settings.QuickShareOn;
+        Model.HuaweiShareOn = Settings.HuaweiShareOn;
         // Loads what was switched on, unloads what was switched off; a new engine
         // starts looking if a panel is open.
         Protocols.Apply(Settings);
+        Model.OtherProtocolOn = Protocols.LiveNames.Any(name =>
+            name is not (RelayEnd.Mta or LocalSendEngine.ProtocolName or QuickShareEngine.Protocol
+                or HuaweiShareEngine.Protocol or XiaomiShareEngine.Protocol or XiaomiLyraShareEngine.ProtocolName));
         if (HasLookingPanel) Protocols.Look(true);
     }
 
@@ -546,9 +572,14 @@ public sealed partial class App : Application
                 _ = InstallUpdate();
                 break;
             case "folder":
+            {
                 var path = q["path"];
-                if (path is not null && Directory.Exists(path)) Process.Start("explorer.exe", $"\"{path}\"");
+                if (!string.IsNullOrEmpty(path) && Directory.Exists(path) && IsAllowedFolderPath(path))
+                    Process.Start("explorer.exe", $"\"{path}\"");
+                else if (!string.IsNullOrEmpty(path))
+                    EngineLog("ui: refused folder activation outside save folder/history");
                 break;
+            }
             case "copy":
             {
                 var recId = q["id"];
@@ -591,6 +622,16 @@ public sealed partial class App : Application
                 ShowWindow();
                 break;
         }
+    }
+
+    bool IsAllowedFolderPath(string path)
+    {
+        if (MediaHelper.IsInsideFolder(path, Settings.SaveFolder)) return true;
+        foreach (var rec in Model.History)
+            foreach (var p in rec.Paths)
+                if (Path.GetDirectoryName(p) is { Length: > 0 } dir && MediaHelper.IsInsideFolder(path, dir))
+                    return true;
+        return false;
     }
 
     protected override void OnSessionEnding(SessionEndingCancelEventArgs e)

@@ -14,6 +14,13 @@ namespace NekoDrop;
 
 public sealed partial class App
 {
+    internal static bool ShouldAutoAcceptOffer(string mode, bool localSend, bool untrustedName, bool trusted,
+        bool waits, bool hasRelay, bool isContact, bool remembered)
+    {
+        if (localSend) return mode == "everyone";
+        return (!untrustedName || trusted) &&
+               (!waits || hasRelay || mode == "everyone" || mode == "contacts" && (isContact || trusted) || remembered);
+    }
 
     /* How long a peer that is no longer being seen stays on the list, greyed out:
      * - the panel is closed: the hold, so reopening it shows the last list;
@@ -218,15 +225,13 @@ public sealed partial class App
             {
                 Service.Touch();
                 var isQuickShare = QuickShareEngine.IsRequest(id);
-                /* LAN bridges (Quick Share, Huawei Share): names are self-asserted,
-                   so never auto-accepted, remembered or relayed by name. */
-                var isBridge = Protocols.IsUntrustedRequest(id);
+                // A self-reported name cannot authorize acceptance or a relay.
+                var untrustedName = Protocols.IsUntrustedRequest(id);
                 // Xiaomi Lyra verifies both peers with the same Xiaomi account
                 // certificate before it publishes a file offer. Its display name
                 // is still self-asserted, but the authenticated channel is strong
                 // enough for the user's global auto-accept choice.
                 var trusted = XiaomiLyraShareEngine.IsRequest(id) && (bool?)o["trusted"] == true;
-                var canAutoAccept = !isBridge || trusted;
                 var sender = (string?)o["sender"] ?? L.T("dev.someone");
                 var model = (string?)o["model"] ?? "";
                 var files = o["files"] as JsonArray;
@@ -246,7 +251,7 @@ public sealed partial class App
                 if (!string.IsNullOrEmpty(preview)) _askIcon[id] = preview;
                 var key = $"{sender}|{model}";
                 // Remembered for Settings > Always accept from > Add (#45).
-                if (!isBridge && Settings.RecentSenders.FirstOrDefault() != key)
+                if (!untrustedName && Settings.RecentSenders.FirstOrDefault() != key)
                 {
                     Settings.RecentSenders.Remove(key);
                     Settings.RecentSenders.Insert(0, key);
@@ -254,18 +259,14 @@ public sealed partial class App
                     Settings.Save();
                 }
                 /* Relay: only the two chosen devices; anyone else is a normal receive. */
-                var relayTo = isBridge ? null : Relay.TargetFor(WorkingRelayRules, Relay.ProtocolOf(id), (string?)o["peer"], sender);
+                var relayTo = untrustedName ? null : Relay.TargetFor(WorkingRelayRules, Relay.ProtocolOf(id), (string?)o["peer"], sender);
                 if (relayTo is not null)
                 {
                     _relayTo[id] = relayTo;
                     EngineLog($"relay: a rule sends {sender}'s files on to {relayTo.Label}");
                 }
-                var autoAccept = canAutoAccept && (!waits ||
-                                 relayTo is not null ||
-                                 Settings.AutoAcceptMode == "everyone" ||
-                                 (Settings.AutoAcceptMode == "contacts" &&
-                                  (isContact || trusted)) ||
-                                 Settings.AlwaysAccept.Contains(key));
+                var autoAccept = ShouldAutoAcceptOffer(Settings.AutoAcceptMode, LocalSendEngine.IsRequest(id),
+                    untrustedName, trusted, waits, relayTo is not null, isContact, Settings.AlwaysAccept.Contains(key));
                 var peerId = (string?)o["peer"];
                 var r = new Request
                 {
@@ -296,7 +297,7 @@ public sealed partial class App
                     if (Settings.FinderLook) ShowFinder();
                     Shell.AskToast(
                         id, sender, what, preview,
-                        allowAlways: !isBridge,
+                        allowAlways: !untrustedName,
                         protocol: RequestProtocolName(id));
                 }
                 break;

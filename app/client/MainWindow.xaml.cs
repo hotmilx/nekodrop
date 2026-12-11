@@ -457,6 +457,7 @@ public partial class MainWindow : Window
         A.Settings.SaveFolder = dlg.FolderName;
         A.Settings.Save();
         A.Engine.Apply(A.Settings);
+        A.Protocols.Apply(A.Settings);
         FolderChanged();
     }
 

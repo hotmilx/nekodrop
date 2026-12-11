@@ -24,6 +24,7 @@ public sealed class IntelBackend : IVendorBackend
         if (s.CoexPlan && supported.HasFlag(RadioOptions.CoexPlan)) args.Add("--coex-plan");
         if (s.BtCoexBalanced) args.AddRange(["--bt-coex", "1"]);
         if (s.HighThroughput && supported.HasFlag(RadioOptions.HighThroughput)) args.Add("--he80");
+        if (s.Profile.DeviceId == "272B") args.Add("--bz-block-ack");
         args.AddRange(chip.ChipArgs(s));
         return args;
     }
@@ -52,7 +53,7 @@ public sealed class IwxChip : IChipModule
 
     /// <summary>AX201 SoF/HR2 (docs/AX201-SOF.md): channel 149 at 20 MHz, without HE80.</summary>
     public RadioStart Adapt(RadioStart s) =>
-        s.Ax201SofNarrow149 && s.Profile == CardCatalog.Ax201SofHr && s.Channel == 149
+        s.Ax201SofNarrow149 && CardCatalog.IsAx201SofHr(s.Profile) && s.Channel == 149
             ? s with { Width = 20, HighThroughput = false, AwdlHe80Off = true }
             : s;
 

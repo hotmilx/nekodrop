@@ -666,7 +666,12 @@ int main(int argc, char **argv) {
     /* PR #95's AX203 fixes (declined receive Block Ack, station pause during
      * transfers) are measured on AX203 only; BE200 keeps its old behavior. */
     bool ax203 = false;
-    if constexpr (std::is_same_v<Dev, IwxDevice>) ax203 = dev.ax203_card();
+    bool late_card = false;
+    if constexpr (std::is_same_v<Dev, IwxDevice>) {
+      ax203 = dev.ax203_card();
+      late_card = dev.late_listener();
+    }
+    const bool yield_capable = ax203 || late_card;
     bool ma = false;
     if constexpr (std::is_same_v<Dev, IwxDevice>) ma = dev.ma_card();
     /* Ma keeps Block Ack: declined, the iPhone sent no data frame at all
@@ -1223,8 +1228,16 @@ int main(int argc, char **argv) {
     if (opt.sta_yield_hold) {
       yield.idle_us = 30000000;
       yield.max_pause_us = 120000000;
+    } else if (late_card) {
+      /* FM radio (BE200/BE201) PM yield switches in <1 ms without touching
+       * LINK_CONFIG: keep 20 s max pause so TCP ramps to ~6+ MB/s on cross-channel
+       * routers, and resume Wi-Fi within 1.5 s as soon as AirDrop finishes. */
+      yield.max_pause_us = 20000000;
+      yield.visit_us = 1500000;
+      yield.min_back_us = 1000000;
+      yield.idle_us = 1500000;
     }
-    if (sta && ax203)
+    if (sta && yield_capable)
       log_line(!opt.sta_yield        ? "station pause for AWDL transfers: off"
                : opt.sta_yield_hold ? "station pause for AWDL transfers: on, held until AWDL is idle for 30 s"
                                     : "station pause for AWDL transfers: on");
@@ -1734,22 +1747,21 @@ int main(int argc, char **argv) {
           }
         }
       }
-      if constexpr (caps.supports_station) if (opt.sta_yield && sta && ax203) {
+      if constexpr (caps.supports_station) if (opt.sta_yield && sta && yield_capable) {
         const uint64_t t = now_us();
         if (t - yield_tick_us >= 100000) {
           yield_tick_us = t;
           /* The station failed, rejoined or could not pause meanwhile. */
           if (yield.paused && !sta->yielded()) yield.resumed(t);
           const auto &sp = dev.sta_params();
-          /* Not on a Wi-Fi 6 (HE) link: resuming one after a pause timed out
-           * LINK_CONFIG and the firmware asserted (#96, AX203, v2.3.4). The
-           * pause was only proven on Wi-Fi 5 links (#95). */
-          if (sp.he && !yield_he_noted) {
+          /* Not on a Wi-Fi 6 (HE) link for AX203 LINK_CONFIG pause (#96);
+           * FM-radio PM yield (late_card) does not touch LINK_CONFIG. */
+          if (sp.he && !late_card && !yield_he_noted) {
             yield_he_noted = true;
             log_line("station pause for AWDL transfers: skipped on this Wi-Fi 6 link (#96)");
           }
           const bool eligible = sta->state() == WifiStation::State::Running && sp.channel &&
-                                sp.channel != dev.channel() && !sp.he;
+                                sp.channel != dev.channel() && (!sp.he || late_card);
           sta_yield::Action a = yield.tick(t, awdl_unicast_data, eligible);
           if (a == sta_yield::Action::Pause && !sta->set_yield(true)) {
             yield.refused(t);
@@ -2212,7 +2224,7 @@ int main(int argc, char **argv) {
       continue;
     }
     client_connected = true;
-    log_line("client connected");
+    log_line("client connected (shm=" + std::to_string(pipe.shm_cap_flag()) + ")");
     radio_link_header header{};
     while (!stopping() && pipe.read_exact(&header, sizeof(header))) {
       if (header.length > RADIO_LINK_MAX_PAYLOAD) {

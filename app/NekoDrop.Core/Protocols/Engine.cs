@@ -144,11 +144,14 @@ public sealed class Engine
     public bool Answer(string id, bool accept) => Send(new JsonObject { ["do"] = "answer", ["id"] = id, ["accept"] = accept });
     public void Cancel(string id) => Send(new JsonObject { ["do"] = "cancel", ["id"] = id });
 
-    public bool SendFiles(string id, string peer, IEnumerable<string> files)
+    public bool SendFiles(string id, string peer, IEnumerable<string> files, byte[]? fileIcon = null)
     {
         var list = new JsonArray();
         foreach (var f in files) list.Add(f);
-        return Send(new JsonObject { ["do"] = "send", ["id"] = id, ["peer"] = peer, ["files"] = list });
+        var cmd = new JsonObject { ["do"] = "send", ["id"] = id, ["peer"] = peer, ["files"] = list };
+        if (fileIcon is { Length: >= 16 and <= 98_304 })
+            cmd["icon"] = Convert.ToBase64String(fileIcon);
+        return Send(cmd);
     }
 
     public bool SendUrls(string id, string peer, IEnumerable<string> urls)

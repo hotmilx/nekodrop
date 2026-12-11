@@ -293,7 +293,8 @@ public partial class RadarView : UserControl
     {
         var air = A.Model.Air;
         var none = A.Model.Devices.Count == 0;
-        var mtaActive = A.Model.MtaOn || A.Model.LocalSendOn || A.Model.XiaomiOn; /* LAN sharing works without the radio */
+        var mtaActive = A.Model.MtaOn || A.Model.LocalSendOn || A.Model.XiaomiOn ||
+            A.Model.QuickShareOn || A.Model.HuaweiShareOn || A.Model.OtherProtocolOn; /* LAN sharing works without the radio */
         var ready = air == "ready" || (mtaActive && !none);
         var blocked = !mtaActive && air is "off" or "error" or "service_stopped" or "no_adapter";
         // The list shows devices only; every other state is drawn on the radar.

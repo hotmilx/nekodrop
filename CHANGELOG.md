@@ -6,6 +6,28 @@
 
 ---
 
+## v2.9.8 (Preview / 预览版)
+
+- **Apple ID 验证通过后，AirDrop 证书服务器断线时可以接着领证书。** NekoDrop 会重试，并保留已经通过验证的登录状态，不用再输一遍密码和验证码。 / NekoDrop retries AirDrop certificate requests after a connection failure and resumes from the verified Apple ID session without asking for the password or verification code again.
+
+- **修复安装包下载完、程序却还停在旧版本的问题。** 安装器不再调用本机的 C# 编译器，遇到占用中的旧程序文件会先换名，再装入新文件。 / Fixed an update that could download successfully but leave the old app installed. Setup now moves locked files aside without invoking the local C# compiler.
+
+## v2.9.7 (Preview / 预览版)
+
+- **Apple ID 验证后遇到 503，在同一次登录里重试**（[#421](https://github.com/zheznanohana/nekodrop/issues/421)）。Apple 给出等待时间时会按提示重试，不再因为这类故障切换登录配置、重新跑验证。 / After Apple ID verification, retry temporary server errors within the same sign-in flow.
+- **发图片时，AirDrop 随请求带上缩略图**（[#436](https://github.com/zheznanohana/nekodrop/pull/436)）。iPhone 和 Mac 可以在接收提示中显示预览。 / AirDrop sends a thumbnail with outgoing images so the receiving device can show a preview.
+- **LocalSend 来件默认手动确认**（[#415](https://github.com/zheznanohana/nekodrop/pull/415)）。开启全局「所有人」后可自动接收；LocalSend 设备仍可作为中继目标。 / LocalSend offers require confirmation unless global auto-accept is set to Everyone. LocalSend peers remain available as relay destinations.
+- **无线启动失败时，后台重复唤醒不再打断服务的重试**（[#312](https://github.com/zheznanohana/nekodrop/pull/312)）。这一版也更新了服务通信、MediaTek radio 的退出处理和 Quick Share 蓝牙连接（[#423](https://github.com/zheznanohana/nekodrop/pull/423)）。 / Background wake requests no longer interrupt an active radio recovery. This build also updates service messaging, MediaTek radio shutdown, and Quick Share Bluetooth handling.
+- **MT7922 / RZ616 升为 Diamond（钻石）**。已验证 5 GHz 并发；AirDrop 实测发送 47.8 MB/s、接收稳定 41.5 MB/s（[#387](https://github.com/zheznanohana/nekodrop/pull/387)）。 / MT7922 / RZ616 moves to Diamond, with verified 5 GHz Concurrent support and measured two-way AirDrop.
+
+## v2.9.6 (Preview / 预览版)
+
+- **恢复 Windows Wi-Fi 后，AirDrop 停止在已失效的网卡接口上反复搜设备**（#431）。接口回来后自动恢复搜索。 / AirDrop pauses discovery on an unavailable interface and resumes when it becomes reachable again.
+- **只关 AirDrop，托盘不再显示「已暂停」**（#422）。LocalSend 和安卓互传的接收状态照常显示。 / Turning off AirDrop no longer makes the whole app look paused in the tray.
+- **改进睡眠唤醒和无线配置保存，修正一款 AX201 的网卡识别**（#419、#416、#418）。LocalSend 会核对 HTTPS 接收端的证书（#408）。 / Improved wake handling and configuration writes, corrected an AX201 profile, and added LocalSend receiver certificate verification.
+- **AirDrop 更快重试刚唤醒的 iPhone**（#434）；**MT7922 / RZ616** 在接收中断时会尝试恢复（#435）。 / AirDrop retries a newly awakened iPhone sooner and attempts recovery if MT7922 stops receiving during a session.
+- **同一个安装包包含三项网卡更新**：Intel **BE200** 并发联网和 AirDrop（#438）、Panther Lake **AX211 GF / E440:0094**（#428）、TP-Link **RTL8832CU USB / 2357:0150** 按需传输（#391）。 / One installer includes BE200 Concurrent updates, Panther Lake AX211 GF support, and on-demand AirDrop for RTL8832CU USB.
+
 ## v2.9.5 (Preview / 预览版)
 
 **修复 / Fixed**

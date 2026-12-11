@@ -12,7 +12,7 @@ static class ProtocolCatalog
         new("mta2", s => s.MtaOn, MtaEngine.IsMtaPeer, MtaEngine.IsMtaRequest,
             DetectBluetoothLe, () => new MtaEngine()),
         new(LocalSendEngine.ProtocolName, s => s.LocalSendOn, LocalSendEngine.IsPeer, LocalSendEngine.IsRequest,
-            () => Readiness.Yes, () => new LocalSendEngine(), SendsUrls: true),
+            () => Readiness.Yes, () => new LocalSendEngine(), SendsUrls: true, UntrustedNames: true),
         new(QuickShareEngine.Protocol, s => s.QuickShareOn, QuickShareEngine.IsPeer, QuickShareEngine.IsRequest,
             () => Bundled("quickshare", "quickshare-bridge.py"), () => new QuickShareEngine(),
             SendsUrls: true, UntrustedNames: true),

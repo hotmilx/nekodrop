@@ -4,6 +4,7 @@ from collections import deque
 from dataclasses import dataclass
 from contextlib import contextmanager, ExitStack
 import argparse
+import hmac
 import ipaddress
 import json
 import os
@@ -1397,7 +1398,7 @@ def _tune_bt_loopback(sock):
 
 
 @contextmanager
-def open_bt_tunnel(bt_proxy_port, bt_mac, on_socket):
+def open_bt_tunnel(bt_proxy_port, bt_mac, on_socket, bt_proxy_token=""):
     """Own one local listener and its proxy connection for the duration of send_files."""
     if not bt_proxy_port or not bt_mac:
         raise OSError("Bluetooth RFCOMM proxy unavailable")
@@ -1406,7 +1407,8 @@ def open_bt_tunnel(bt_proxy_port, bt_mac, on_socket):
         upstream.settimeout(15)
         on_socket(upstream)
         upstream.connect(("127.0.0.1", bt_proxy_port))
-        upstream.sendall(f"CONNECT {bt_mac}\n".encode("ascii"))
+        cmd = f"CONNECT {bt_mac} {bt_proxy_token}\n" if bt_proxy_token else f"CONNECT {bt_mac}\n"
+        upstream.sendall(cmd.encode("ascii"))
         reply = _readline_ascii(upstream).strip()
         if reply != "OK":
             raise OSError(f"BT dial failed: {reply}")
@@ -1454,10 +1456,11 @@ def open_bt_tunnel(bt_proxy_port, bt_mac, on_socket):
 
 
 class Worker:
-    def __init__(self, name, address, folder, *, bt_proxy_port=0, hotspot_proxy=None,
+    def __init__(self, name, address, folder, *, bt_proxy_port=0, bt_proxy_token="", hotspot_proxy=None,
                  local_addresses=None, lans=None, endpoint_id=None):
         self.name, self.folder = name, folder
         self.bt_proxy_port = int(bt_proxy_port or 0)
+        self.bt_proxy_token = str(bt_proxy_token or "")
         self.hotspot_proxy = hotspot_proxy
         self.radio_yield = threading.Event()
         self.prefer_hotspot_client = threading.Event()
@@ -1733,7 +1736,8 @@ class Worker:
                     raise OSError("No reachable LAN or Bluetooth target")
                 with self.lock:
                     job["bluetooth"] = True
-                with open_bt_tunnel(self.bt_proxy_port, bt_mac, lambda s: self._register_send_socket(job, s)) as port:
+                with open_bt_tunnel(self.bt_proxy_port, bt_mac, lambda s: self._register_send_socket(job, s),
+                                    bt_proxy_token=self.bt_proxy_token) as port:
                     status = self._send_once(job, "127.0.0.1", port, files, bluetooth=True, on_pin_cb=handle_pin, urls=urls)
             state = ("sent" if status == send.wf_pb2.ConnectionResponseFrame.Status.ACCEPT else
                      "cancelled" if status in (send.RECEIVER_CANCELED, send.USER_CANCELED) else "declined")
@@ -1879,6 +1883,8 @@ class Worker:
             meta = json.loads(_readline_ascii(sock))
             if not isinstance(meta, dict):
                 raise ValueError("expected BT bridge metadata object")
+            if self.bt_proxy_token and not hmac.compare_digest(str(meta.get("token") or ""), self.bt_proxy_token):
+                raise ValueError("unauthorized BT bridge token")
             bt_mac = str(meta.get("bt_mac") or "").upper()
             if bt_mac and not re.fullmatch(r"(?:[0-9A-F]{2}:){5}[0-9A-F]{2}", bt_mac):
                 raise ValueError("invalid BT bridge MAC")
@@ -2200,14 +2206,19 @@ def self_test():
         assert not transient.addresses and "Quick Share LAN interface snapshot failed" in log.getvalue()
         print("PASS transient network enumeration preserves Bluetooth-only startup")
 
-        for ingress in ("bt-header", "bt-handshake", "lan-handshake"):
+        for ingress in ("bt-header", "bt-unauth", "bt-handshake", "lan-handshake"):
             client, worker_socket = socket.socketpair()
             with client, worker_socket, redirect_stderr(StringIO()) as log, patch(f"{__name__}.emit") as events:
-                transient = Worker("PC-RX", None, base, local_addresses=set(), lans=[], endpoint_id=b"RECV")
+                transient = Worker("PC-RX", None, base, bt_proxy_token="secret-tok" if ingress == "bt-unauth" else "",
+                                   local_addresses=set(), lans=[], endpoint_id=b"RECV")
                 if ingress == "bt-header":
                     client.sendall(b"not a bridge header\n")
                     transient.incoming_bt(worker_socket)
                     assert "BT worker connection accepted" in log.getvalue() and "BT bridge header" in log.getvalue()
+                elif ingress == "bt-unauth":
+                    client.sendall(b'{"bt_mac":"60:B4:A2:04:7F:4D","token":"wrong"}\n')
+                    transient.incoming_bt(worker_socket)
+                    assert "unauthorized BT bridge token" in log.getvalue()
                 elif ingress == "bt-handshake":
                     client.sendall(b'{"bt_mac":"60:B4:A2:04:7F:4D"}\n')
                     framing.send_frame(client, offline(V1.KEEP_ALIVE))
@@ -2798,5 +2809,7 @@ if __name__ == "__main__":
         self_test()
     else:
         token = os.environ.pop("NEKODROP_QUICKSHARE_HOTSPOT_TOKEN", "")
+        bt_token = os.environ.pop("NEKODROP_QUICKSHARE_BT_TOKEN", "")
         proxy = HotspotProxy(a.hotspot_proxy, token) if a.hotspot_proxy and token else None
-        Worker(a.name, a.address, Path(a.folder).resolve(), bt_proxy_port=a.bt_proxy, hotspot_proxy=proxy).run()
+        Worker(a.name, a.address, Path(a.folder).resolve(), bt_proxy_port=a.bt_proxy,
+               bt_proxy_token=bt_token, hotspot_proxy=proxy).run()

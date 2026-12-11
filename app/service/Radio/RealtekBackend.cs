@@ -3,13 +3,16 @@ namespace NekoDrop.Service;
 
 /// <summary>
 /// Realtek: monitor and inject only (no station, so CardCatalog runs these
-/// cards on demand). Grammar: channel, width, and --country for chips that take it.
+/// cards on demand). Grammar: channel, width, --usb for the USB adapter, and
+/// --country for chips that take it.
 /// </summary>
 public sealed class RealtekBackend : IVendorBackend
 {
     public RadioVendor Vendor => RadioVendor.Realtek;
     public string VendorId => "10EC";
-    public IReadOnlyList<IChipModule> Chips { get; } = [new Rtl8852Chip(), new Rtw89Chip()];
+    /// <summary>TP-Link sells the RTL8832CU (C8852C die) under its own USB VID.</summary>
+    public IReadOnlyList<string> UsbVendorIds { get; } = ["2357"];
+    public IReadOnlyList<IChipModule> Chips { get; } = [new Rtl8852Chip(), new Rtl8852UsbChip(), new Rtw89Chip()];
 
     public IReadOnlyList<string> BuildArgs(IChipModule chip, RadioStart s)
     {
@@ -29,6 +32,21 @@ public sealed class Rtl8852Chip : IChipModule
     public ChipTraits Traits { get; } = new() { Stop = RadioStop.ExitsOnPipeClose };
     /// <summary>Only awdld's side of the high-throughput mode reaches this card.</summary>
     public RadioOptions Supported(AdapterProfile profile) => RadioOptions.HighThroughput;
+}
+
+/// <summary>RTL8832CU (USB, C8852C die): the same devourer radio, opening the adapter over WinUSB.</summary>
+public sealed class Rtl8852UsbChip : IChipModule
+{
+    public ChipKind Kind => ChipKind.Rtl8852Usb;
+    public RadioVendor Vendor => RadioVendor.Realtek;
+    public string ExeName => "nekodrop-radio-rtl.exe";
+    // winawdl_radio exits once awdld drops the pipe, after StopRxLoop() and the TX URB quiesce.
+    public ChipTraits Traits { get; } = new() { Stop = RadioStop.ExitsOnPipeClose };
+    /// <summary>Only awdld's side of the high-throughput mode reaches this card.</summary>
+    public RadioOptions Supported(AdapterProfile profile) => RadioOptions.HighThroughput;
+    /// <summary>USB has no register BAR: the radio finds the adapter by its ID, in lower-case hex.</summary>
+    public IEnumerable<string> ChipArgs(RadioStart s) =>
+        ["--usb", $"{s.Profile.VendorId}:{s.Profile.DeviceId}".ToLowerInvariant()];
 }
 
 /// <summary>RTL8922AE (rtw89radio/): takes --country when known.</summary>
