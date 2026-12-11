@@ -1254,14 +1254,42 @@ bool WifiStation::set_yield(bool on) {
       return false;
     }
   }
-  if (_state == State::Running) send_null(false);
+  if (_state == State::Running) {
+    send_null(false);
+    flush_tx();
+  }
   return true;
 }
 
 void WifiStation::on_ethernet(const uint8_t *frame, size_t len) {
   if (_state != State::Running || len < 14) return;
   if (_yield) {
-    _yield_dropped++;
+    /* Buffer Windows TX in _tx_wait during macro-TDMA yield instead of dropping,
+     * so TCP connections survive the 4.5 s AWDL burst and flush on resume. */
+    if (sta_tx::host_queue_full(static_cast<unsigned>(_tx_wait.size()))) {
+      _yield_dropped++;
+    } else {
+      const bool from_tap = std::memcmp(frame + 6, _tap_mac.data(), 6) == 0;
+      const bool from_air = std::memcmp(frame + 6, _addr.data(), 6) == 0;
+      if (from_tap || from_air) {
+        const uint16_t eth = be16(frame + 12);
+        const bool prot = _keys_installed && !plain();
+        const size_t plen = len - 14;
+        const bool need_nat = _mac_nat && (eth == 0x0806 ||
+                                           (eth == 0x0800 && sta_mac_nat::payload_is_dhcp(frame + 14, plen, true)) ||
+                                           (eth == 0x86dd && plen >= 48 && frame[20] == 58));
+        if (need_nat || _mac_nat) {
+          std::vector<uint8_t> copy(frame, frame + len);
+          std::memcpy(copy.data() + 6, _addr.data(), 6);
+          if (need_nat)
+            sta_mac_nat::translate_payload(eth, copy.data() + 14, plen, _tap_mac.data(), _addr.data(), true);
+          _tx_wait.push_back({std::move(copy), prot});
+        } else {
+          _tx_wait.push_back({std::vector<uint8_t>(frame, frame + len), prot});
+        }
+        _yield_buffered++;
+      }
+    }
     return;
   }
   /* The adapter's own address is ours; anything else would be bridged

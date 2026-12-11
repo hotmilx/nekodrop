@@ -117,6 +117,7 @@ public:
   bool set_yield(bool on);
   bool yielded() const { return _yield; }
   uint64_t yield_dropped() const { return _yield_dropped; }
+  uint64_t yield_buffered() const { return _yield_buffered; }
   /* Leaves and joins again in 5 s (the radio's stall watchdog). */
   void rejoin(const std::string &why) {
     if (_state != State::Idle && _state != State::Failed) fail(why);
@@ -174,7 +175,7 @@ private:
   unsigned _tries = 0, _joins = 0;
   /* set_yield: the null frame goes first, the link pauses at _yield_at. */
   bool _yield = false, _yield_paused = false, _yield_unsupported = false;
-  uint64_t _yield_at = 0, _yield_dropped = 0;
+  uint64_t _yield_at = 0, _yield_dropped = 0, _yield_buffered = 0;
   /* Silence watchdog: the last frame from the AP, armed once one arrived
    * while connected; a directed probe at 20 s of silence, a rejoin at 60 s. */
   uint64_t _ap_heard_us = 0, _silence_probe_us = 0;

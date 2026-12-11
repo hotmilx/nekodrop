@@ -1185,6 +1185,7 @@ int main(int argc, char **argv) {
           continue;
         }
         if (inflight >= kTxWindow) break;
+        if (late_card && yield.visiting(now) && f.data) continue;
         if (gate_closed && f.data && f.frame.size() >= 10 &&
             std::memcmp(f.frame.data() + 4, agg.sched_peer, 6) == 0)
           continue;
@@ -1235,12 +1236,13 @@ int main(int argc, char **argv) {
       yield.idle_us = 30000000;
       yield.max_pause_us = 120000000;
     } else if (late_card) {
-      /* FM radio (BE200/BE201) PM yield switches in <1 ms without touching
-       * LINK_CONFIG: keep 20 s max pause so TCP ramps to ~6+ MB/s on cross-channel
-       * routers, and resume Wi-Fi within 1.5 s as soon as AirDrop finishes. */
-      yield.max_pause_us = 20000000;
-      yield.visit_us = 1500000;
-      yield.min_back_us = 1000000;
+      /* FM radio (BE200/BE201) buffered macro-TDMA: 4.5 s full-speed AWDL bursts
+       * (with SKIP_OVER_DTIM + buffered Windows TX) + 0.5 s Wi-Fi drain windows
+       * (< 600 ms AWDL resend window so zero in-flight AWDL frames expire) so
+       * streaming/browsing stays alive while AirDrop ramps to 6-20 MB/s. */
+      yield.max_pause_us = 4500000;
+      yield.visit_us = 500000;
+      yield.min_back_us = 500000;
       yield.idle_us = 1500000;
     }
     if (sta && yield_capable)
@@ -1361,7 +1363,11 @@ int main(int argc, char **argv) {
           TxRate rate;
           const bool unicast = !(frame[4] & 1);
           const bool data = (frame[0] & 0x0c) == 0x08;
-          if (data && unicast) awdl_unicast_data++;
+          /* Weight outgoing Windows->iPhone unicast data frames 4x on FM radios
+           * so a 2-frame /Discover or /Ask handshake triggers yield immediately
+           * even under heavy Wi-Fi traffic, while incoming /Ask does not
+           * prematurely burn the 4.5 s burst before the user clicks Accept. */
+          if (data && unicast) awdl_unicast_data += late_card ? 4 : 1;
           if (opt.coex_plan) {
             const uint64_t t = now_us();
             if (data && unicast) {
@@ -1943,7 +1949,7 @@ int main(int argc, char **argv) {
             log_line("event: wifi-unsupported " + sta->unsupported());
           log_line(std::string("event: wifi ") + sta->state_name());
         }
-        if constexpr (caps.supports_station) {
+        if constexpr (caps.supports_station) if (!sta->yielded()) {
           std::vector<uint8_t> ans;
           while (sta->take_addba(ans)) {
             TxRate r;
@@ -1964,7 +1970,8 @@ int main(int argc, char **argv) {
       }
       update_listener();
       if (pump()) busy = true;
-      if (inflight > 0 || !uq.empty() || !agg.wait.empty() || agg_queued() > 0) busy = true;
+      const bool uq_held = late_card && yield.visiting(now_us());
+      if (inflight > 0 || (!uq.empty() && !uq_held) || !agg.wait.empty() || agg_queued() > 0) busy = true;
       {
         const uint64_t t_end = now_us(), d = t_end - loop_mark;
         loop_mark = t_end;
