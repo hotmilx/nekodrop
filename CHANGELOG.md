@@ -6,6 +6,11 @@
 
 ---
 
+## v2.9.9 (Alpha / 测试版)
+
+- **后端微内核与双插件协议架构重构（跟进主线 v2.9.8）**：移除旧内核驱动路径，抽离 `NekoDrop.Contracts` 契约库与无头核心 `NekoDrop.Core`，实现 `NPP-Radio v1` 无线电插件宿主与 `NPP-User v3` 用户态插件协议（提供 JSON Schema 及 Python / .NET / Rust SDK），并统一共享 C++ 无线电基础库 `radiocommon`。 / Backend microkernel and dual plugin protocol refactor (synced with main v2.9.8): removed legacy kernel driver paths, extracted `NekoDrop.Contracts` and headless `NekoDrop.Core`, implemented the `NPP-Radio v1` radio plugin host and `NPP-User v3` user plugin protocol (with JSON Schemas and Python / .NET / Rust SDKs), and consolidated the shared C++ `radiocommon` library.
+- **融合 Rust 后端工作区并打包发布**：正式使用原生 Rust 版 `nekodrop-flclash-link.exe` 替换原 C# Clash 出站联动进程（完整支持 `--enable`/`--disable`/`--stop` 生命周期、FlClash / Clash Verge Rev / Standalone 自动发现与租约回滚）；随安装包一并集成诊断与清单校验工具 `nekodrop-cli.exe` 及实验性 Rust 服务骨架 `nekodrop-service-rs.exe`（主服务由重构后的 C# `NekoDropService.exe` 负责实际硬件接管与子进程管理）。 / Integrated the 6-crate Rust backend workspace into the installer: replaced the C# Clash egress watcher with the native Rust `nekodrop-flclash-link.exe` (supporting `--enable`/`--disable`/`--stop`, FlClash / Clash Verge Rev / Standalone discovery, and lease rollback), and bundled `nekodrop-cli.exe` plus experimental `nekodrop-service-rs.exe` alongside the refactored C# `NekoDropService.exe`.
+
 ## v2.9.8 (Preview / 预览版)
 
 - **Apple ID 验证通过后，AirDrop 证书服务器断线时可以接着领证书。** NekoDrop 会重试，并保留已经通过验证的登录状态，不用再输一遍密码和验证码。 / NekoDrop retries AirDrop certificate requests after a connection failure and resumes from the verified Apple ID session without asking for the password or verification code again.

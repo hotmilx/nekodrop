@@ -9,7 +9,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>nekodrop</AssemblyName>
     <RootNamespace>NekoDrop</RootNamespace>
-    <Version>2.9.8</Version>
+    <Version>2.9.9</Version>
     <Product>nekodrop</Product>
     <Description>nekodrop: AirDrop for Windows</Description>
     <ApplicationManifest>app.manifest</ApplicationManifest>
