@@ -5,7 +5,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>NekoDropService</AssemblyName>
     <RootNamespace>NekoDrop.Service</RootNamespace>
-    <Version>2.9.9</Version>
+    <Version>2.9.10</Version>
     <Product>nekodrop</Product>
     <Description>nekodrop: AirDrop on the built-in Intel Wi-Fi card (service)</Description>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>

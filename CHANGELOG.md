@@ -6,6 +6,12 @@
 
 ---
 
+## v2.9.10 (Alpha / 测试版)
+
+- **Rust 核心层与服务底层模块大规模重写（183 项单元测试通过）**：将核心服务逻辑与无头业务核心全面迁移至 `nekodrop-service` 与 `nekodrop-core`（零 UI 依赖，兼容 Session 0 服务环境）。 / Major Rust core and service backend rewrite (183 workspace unit tests passing): migrated core service hardware/utility logic and headless domain core into `nekodrop-service` and `nekodrop-core` with zero UI/shell DLL dependencies.
+- **`nekodrop-service` 硬件目录与底层能力补齐**：同步 `v2.9.8` 全部 35 款 PCI/USB 网卡配置（含 `8086:E440` Panther Lake GF、`2357:0150` RTL8832CU USB、`7AF0`/`7A70` AX201 SoF/HR2、`A840` AX211/BE201、BE200 并发快传）与 13 款手动机型；新增全部 8 类内置芯片 + `NPP-Radio v1` 无线后端启动规划、Win32 SetupAPI/PnP 驱动串行绑定与厂商 INF 查找、Wi-Fi 选网与冷却、被动 BLE 唤醒防抖门控、站模式 MAC 策略及异步 `DaemonChild` 子进程托管。 / Completed `nekodrop-service` hardware catalog (all 35 v2.9.8 PCI/USB profiles + 13 manual models), 8 built-in + `NPP-Radio v1` radio launch planners, Win32 SetupAPI/PnP serialized driver binding and vendor INF lookup, Wi-Fi selection, passive BLE wake gate, station MAC policy, and async `DaemonChild` process supervision.
+- **`nekodrop-core` 身份认证、网络、模块商店与引擎核心迁移**：新增 Apple 身份私钥（Win32 私有 DACL、PKCS#1/PKCS#8/OpenSSL PEM 校验）与 vCard 联系人哈希、媒体分类/接收目录路由/QuickMode 状态机/笔记文本与发送安全校验/MOTW 与文件时间戳保留、局域网网卡打分与 Clash TUN 检测、模块开关与 P-256 商店验签、以及 AirDrop 引擎异步托管与诊断自检（`nekodrop-cli selftest` / `nekodrop-service --selftest`）。 / Ported `nekodrop-core` identity/PEM/vCard hashing with Win32 private DACLs, media classification, receive-folder routing, QuickMode state machine, received-note parsing, send safety rules, MOTW/timestamps, LAN adapter ranking, Clash TUN detection, module store ECDSA P-256 verification, and async AirDrop engine supervision.
+
 ## v2.9.9 (Alpha / 测试版)
 
 - **后端微内核与双插件协议架构重构（跟进主线 v2.9.8）**：移除旧内核驱动路径，抽离 `NekoDrop.Contracts` 契约库与无头核心 `NekoDrop.Core`，实现 `NPP-Radio v1` 无线电插件宿主与 `NPP-User v3` 用户态插件协议（提供 JSON Schema 及 Python / .NET / Rust SDK），并统一共享 C++ 无线电基础库 `radiocommon`。 / Backend microkernel and dual plugin protocol refactor (synced with main v2.9.8): removed legacy kernel driver paths, extracted `NekoDrop.Contracts` and headless `NekoDrop.Core`, implemented the `NPP-Radio v1` radio plugin host and `NPP-User v3` user plugin protocol (with JSON Schemas and Python / .NET / Rust SDKs), and consolidated the shared C++ `radiocommon` library.
