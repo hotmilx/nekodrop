@@ -9,7 +9,7 @@
  */
 #pragma once
 
-#include "../../iwxradio/src/awdl_policy.h"
+#include "awdl_policy.h"
 #include "rtw89_rx.h"
 
 #include <algorithm>

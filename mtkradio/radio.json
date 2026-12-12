@@ -1,0 +1,25 @@
+{
+  "api": 1,
+  "id": "nekodrop-mtkradio",
+  "name": "MediaTek MT7922 / MT7921 (mtkradio)",
+  "version": "2.9.5",
+  "author": "nekodrop",
+  "exe": "nekodrop-radio-mtk.exe",
+  "stop": "quit-check-exit",
+  "grammar": "mediatek",
+  "capabilities": {
+    "concurrentWifi": true,
+    "stationOn24GHz": false,
+    "highThroughput": true,
+    "dataPlaneAccel": true,
+    "slowScan": true,
+    "finishScanBeforeStop": true,
+    "structuredEvents": false
+  },
+  "adapters": [
+    { "bus": "pcie", "vendorId": "14C3", "deviceId": "0616", "vendorName": "MediaTek", "familyName": "MT7922 (RZ616)", "vendorProviderPatterns": ["MediaTek", "AMD"], "minBarBytes": "0x100000" },
+    { "bus": "pcie", "vendorId": "14C3", "deviceId": "7922", "vendorName": "MediaTek", "familyName": "MT7922", "vendorProviderPatterns": ["MediaTek", "AMD"], "minBarBytes": "0x100000" },
+    { "bus": "pcie", "vendorId": "14C3", "deviceId": "7961", "vendorName": "MediaTek", "familyName": "MT7921", "vendorProviderPatterns": ["MediaTek", "AMD"], "minBarBytes": "0x100000" },
+    { "bus": "pcie", "vendorId": "14C3", "deviceId": "0608", "vendorName": "MediaTek", "familyName": "MT7921 (RZ608)", "vendorProviderPatterns": ["MediaTek", "AMD"], "minBarBytes": "0x100000" }
+  ]
+}

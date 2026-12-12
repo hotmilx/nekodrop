@@ -578,19 +578,32 @@ bool IwxDevice::sta_pause(bool pause) {
      * timeouts to 0 during active AWDL transfers, then restore on resume. */
     int err = 0;
     if (pause) {
-      iwx_tx_path_flush_cmd f{};
-      f.sta_id = htole32(IWX_STATION_ID);
-      f.tid_mask = htole16(0xffff);
-      if (const int e = send_cmd(IWX_TXPATH_FLUSH, &f, sizeof(f), false, nullptr))
-        _log("station: could not flush before PM yield (" + std::to_string(e) + ")");
+      /* Do NOT call IWX_TXPATH_FLUSH here: LINK_CONFIG stays active on FM
+       * radios, and flushing a busy MLD station queue leaks _staq.queued slots
+       * until the 256-slot ring fills (queued 254 -> network deadlock). */
       iwx_mac_power_cmd pm{};
       pm.id_and_color = htole32(IWX_FW_CMD_ID_AND_COLOR(kStaMac, 0));
+      const bool try_skip = !_sta_skip_dtim_unsupported;
       pm.flags = htole16(IWX_POWER_FLAGS_POWER_SAVE_ENA_MSK |
-                         IWX_POWER_FLAGS_POWER_MANAGEMENT_ENA_MSK);
+                         IWX_POWER_FLAGS_POWER_MANAGEMENT_ENA_MSK |
+                         (try_skip ? IWX_POWER_FLAGS_SKIP_OVER_DTIM_MSK : 0u));
       pm.keep_alive_seconds = htole16(25);
       pm.rx_data_timeout = 0;
       pm.tx_data_timeout = 0;
+      pm.skip_dtim_periods = try_skip ? 15 : 0;
       err = send_cmd(IWX_MAC_PM_POWER_TABLE, &pm, sizeof(pm), false, nullptr);
+      if (err && try_skip) {
+        pm.skip_dtim_periods = 4;
+        err = send_cmd(IWX_MAC_PM_POWER_TABLE, &pm, sizeof(pm), false, nullptr);
+      }
+      if (err && try_skip) {
+        _sta_skip_dtim_unsupported = true;
+        _log("station: PM yield skip-DTIM refused (" + std::to_string(err) + "), using standard PM");
+        pm.flags = htole16(IWX_POWER_FLAGS_POWER_SAVE_ENA_MSK |
+                           IWX_POWER_FLAGS_POWER_MANAGEMENT_ENA_MSK);
+        pm.skip_dtim_periods = 0;
+        err = send_cmd(IWX_MAC_PM_POWER_TABLE, &pm, sizeof(pm), false, nullptr);
+      }
       if (!err) _sta_paused = true;
     } else {
       iwx_mac_power_cmd pm{};

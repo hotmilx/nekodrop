@@ -8,7 +8,7 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../service/StationTap.cs" Link="StationTap.cs" />
+    <ProjectReference Include="../NekoDrop.Contracts/NekoDrop.Contracts.csproj" />
     <!-- Same WindowsDesktop assemblies (ProtectedData, System.Drawing, WindowsBase) as the
          service and client: the three share one runtime folder in the installer. -->
     <FrameworkReference Include="Microsoft.WindowsDesktop.App" />

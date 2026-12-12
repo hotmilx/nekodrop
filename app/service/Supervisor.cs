@@ -60,7 +60,7 @@ public sealed partial class Supervisor : IDisposable
     int _stationModeEpoch = -1;
     long _awdlPipeVersion;
     bool _stationRetained, _awdlAttached, _awdlHe80;
-    bool _vendorDriverReturned, _modeNeedsSave, _windowsOwnsStation;
+    bool _vendorDriverReturned, _modeNeedsSave;
     /// <summary>The card already told that its vendor has no driver in the store (said once).</summary>
     string? _noVendorDriverSaid;
     Card.Info? _takenCard;
@@ -199,8 +199,7 @@ public sealed partial class Supervisor : IDisposable
         SayHeader();
         _ = Task.Run(WarnIfAirDropPortsReserved);
         _ = Task.Run(SetTapMetric);
-        if (!_cfg.PausedAfterQuit && KernelDriver) Start("boot (kernel driver: Windows keeps Wi-Fi)");
-        else if (!_cfg.PausedAfterQuit && EffectiveMode() == NetMode.Concurrent) Start("boot (concurrent mode)");
+        if (!_cfg.PausedAfterQuit && EffectiveMode() == NetMode.Concurrent) Start("boot (concurrent mode)");
         else
         {
             EnsureVendorDriver();

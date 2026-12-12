@@ -14,7 +14,7 @@ public sealed class Hotkey : IDisposable
 {
     const int WM_HOTKEY = 0x0312, Id = 0x6E6B; // "nk"
     const uint MOD_ALT = 0x1, MOD_CONTROL = 0x2, MOD_SHIFT = 0x4, MOD_WIN = 0x8, MOD_NOREPEAT = 0x4000;
-    public const string Default = "Win+Shift+D";
+    public const string Default = Settings.DefaultHotkey;
 
     [DllImport("user32.dll", SetLastError = true)]
     static extern bool RegisterHotKey(IntPtr hWnd, int id, uint modifiers, uint vk);

@@ -11,7 +11,7 @@
  */
 #pragma once
 
-#include "../../iwxradio/src/awdl_rate.h"
+#include "awdl_rate.h"
 
 #include <array>
 #include <bit>

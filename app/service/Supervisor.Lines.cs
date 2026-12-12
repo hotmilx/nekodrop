@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-using System.Diagnostics;
-using System.Text.Json;
-using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 
 namespace NekoDrop.Service;
 
@@ -37,13 +35,6 @@ public sealed partial class Supervisor
             return;
         }
         Say("awdld: " + line);
-        // "peers 1 | rx action 21, data 84 (15 joined) | ...": AWDL data from peers. The
-        // RTL8852CE and MT7902 radios print no "rx:" line, so without this a channel move
-        // (now reported by the RTL8852CE radio too, #32) never waited for a transfer to end.
-        // "data" counts mDNS and other multicast too, which a nearby iPhone keeps sending
-        // while its AWDL is up: taken as use, on demand never gave the card back (#153,
-        // #157). awdld now also prints "unicast rx N", data for us alone; only that counts
-        // as use once it shows up.
         var m = AwdldRxData.Match(line);
         var u = AwdldUnicastRx.Match(line);
         lock (_lock)
@@ -69,43 +60,15 @@ public sealed partial class Supervisor
         return true;
     }
 
-    static readonly System.Text.RegularExpressions.Regex AwdldRxData =
-        new(@"\| rx action \d+, data (\d+)", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+    static readonly Regex AwdldRxData =
+        new(@"\| rx action \d+, data (\d+)", RegexOptions.CultureInvariant);
     long _awdldRxData = -1, _awdldUnicastRx = -1;
-    static readonly System.Text.RegularExpressions.Regex AwdldUnicastRx =
-        new(@"\| unicast rx (\d+) \|", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+    static readonly Regex AwdldUnicastRx =
+        new(@"\| unicast rx (\d+) \|", RegexOptions.CultureInvariant);
 
-    internal static bool? ParseClientAttachment(string text)
-    {
-        if (text is "client gone" or "awdld client disconnected") return false;
-        if (text is "client connected" or "awdld client connected" ||
-            text.StartsWith("client connected (", StringComparison.Ordinal))
-            return true;
-        return null;
-    }
-
-    internal static long? ParseAwdlCount(string text)
-    {
-        if (!text.StartsWith("rx: ", StringComparison.Ordinal)) return null;
-        var parts = text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        for (int i = 1; i < parts.Length; i++)
-        {
-            if (string.Equals(parts[i].TrimEnd(',', ';'), "AWDL", StringComparison.OrdinalIgnoreCase) &&
-                long.TryParse(parts[i - 1].TrimEnd(',', ';'), out var count))
-                return count;
-        }
-        return null;
-    }
-
-    internal static string NormalizeRadioLine(string line)
-    {
-        var at = line.IndexOf("radio: ", StringComparison.Ordinal);
-        var text = at >= 0 ? line[(at + 7)..] : line;
-        if (text.StartsWith("[+", StringComparison.Ordinal) &&
-            text.IndexOf("] ", StringComparison.Ordinal) is > 0 and var close)
-            text = text[(close + 2)..];
-        return text;
-    }
+    internal static bool? ParseClientAttachment(string text) => RadioControlParser.ParseClientAttachment(text);
+    internal static long? ParseAwdlCount(string text) => RadioControlParser.ParseAwdlCount(text);
+    internal static string NormalizeRadioLine(string line) => RadioControlParser.NormalizeRadioLine(line);
 
     // A failed write of learned settings must not escape the asynchronous
     // process output handler and terminate the service while it owns the card.
@@ -118,46 +81,130 @@ public sealed partial class Supervisor
         }
     }
 
-    // #286: an AX210's firmware stopped reporting TX status the moment an iPhone
-    // appeared (195 frames in flight, "done" frozen); nothing was sent again and the
-    // phone could not connect until the user moved the radio by hand. A transmit that
-    // stays stuck that long gets the radio restarted, at most every two minutes.
-    // That card stalls within seconds on 149 every time and never on 6, so a second
-    // stall on a 5 GHz channel goes to the start channel and stops following peers to
-    // 5 GHz until the service restarts or the user changes the channel setting.
     readonly TxStallDetector _txStall = new();
     DateTime _txStallRestartAt = DateTime.MinValue;
     bool _avoid5GHz;
-    static readonly TimeSpan TxStallCooldown = TimeSpan.FromMinutes(2);
+    static readonly TimeSpan TxStallCooldown = AwdlChannelPolicy.TxStallCooldown;
 
     /// <summary>The channel to restart on after a stall, or 0 to leave the radio alone.</summary>
-    internal static int TxStallChannel(int channel, int startChannel, int pinChannel, bool again)
-    {
-        if (channel == 0) channel = startChannel;
-        if (!again) return channel;
-        return pinChannel == 0 && channel > 14 && startChannel is > 0 and <= 14 ? startChannel : 0;
-    }
-    // #403, #284: an MT7922 came up normally and transmitted, but heard nothing on any
-    // channel until the PC's power was cut. Only said, not acted on: the radio already
-    // resets the card on every start, and that did not help.
+    internal static int TxStallChannel(int channel, int startChannel, int pinChannel, bool again) =>
+        AwdlChannelPolicy.TxStallChannel(channel, startChannel, pinChannel, again);
+
     readonly RxDeafDetector _rxDeaf = new();
-    static readonly System.Text.RegularExpressions.Regex TxStatsLine =
-        new(@"^tx: (\d+) submitted, (\d+) done, (\d+) failed", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
     void OnRadioLine(string line, int generation)
     {
         Say("radio: " + line);
         var text = NormalizeRadioLine(line);
         NoteRadioScan(text);
-        // Also from a radio that is stopping: its card must not go to the vendor driver unchecked (#338).
-        if (OffBus(text))
+        var events = RadioControlParser.ParseLine(line);
+        foreach (var ev in events)
+            DispatchRadioEvent(ev, generation);
+    }
+
+    void DispatchRadioEvent(RadioControlEvent ev, int generation)
+    {
+        // Off-bus fault applies even from a stopping radio so the card is not handed back unchecked (#338).
+        if (ev is RadioFaultEvent { Kind: "off_bus" })
+        {
             lock (_lock)
                 if (!_cfg.CardOffBus) { _cfg.CardOffBus = true; _cfg.Save(); }
+            return;
+        }
         if (generation != Volatile.Read(ref _launchGen)) return;
-        if (TxStatsLine.Match(text) is { Success: true } tx &&
-            long.TryParse(tx.Groups[1].Value, out var submitted) &&
-            long.TryParse(tx.Groups[2].Value, out var done) &&
-            long.TryParse(tx.Groups[3].Value, out var failed))
+
+        switch (ev)
+        {
+            case RadioFactoryMacEvent macEv:
+                lock (_lock)
+                    if (_wanted && generation == _launchGen && _takenCard is { } card &&
+                        card.Profile.Module().Traits.ReportsFirmwareMac &&
+                        (_cfg.HardwareMac != macEv.Mac || _cfg.HardwareMacCard != card.InstanceId))
+                    {
+                        _cfg.HardwareMac = macEv.Mac;
+                        _cfg.HardwareMacCard = card.InstanceId;
+                        SaveLearnedRadioSettings("hardware-mac", _cfg.Save, Say);
+                    }
+                break;
+
+            case RadioClientEvent clientEv:
+                lock (_lock)
+                {
+                    if (generation != _launchGen) return;
+                    _awdlAttached = clientEv.Attached;
+                    ++_awdlPipeVersion;
+                    Monitor.PulseAll(_lock);
+                }
+                break;
+
+            case RadioReadyEvent:
+            {
+                bool bootScan, bootBackground;
+                lock (_lock)
+                {
+                    if (!_wanted || generation != _launchGen) return;
+                    _txStall.Reset();
+                    _rxDeaf.Reset();
+                    if (State != RadioState.On) _lastUse = DateTime.UtcNow;
+                    State = RadioState.On;
+                    if (_cfg.CardOffBus) { _cfg.CardOffBus = false; _cfg.Save(); }
+                    Monitor.PulseAll(_lock);
+                    bootScan = _wantBootScan;
+                    bootBackground = _pendingConnect is null;
+                    _wantBootScan = false;
+                    if (bootScan) _wifiDownSince = DateTime.MinValue;
+                }
+                Publish();
+                if (bootScan) WifiScan(background: bootBackground);
+                break;
+            }
+
+            case RadioFaultEvent { Kind: "bringup_failed" } bringup:
+                lock (_lock) _detail = bringup.Detail;
+                break;
+
+            case RadioFaultEvent { Kind: "early_firmware" }:
+                lock (_lock)
+                    if (Chip.Traits.EarlyFirmwareFault &&
+                        DateTime.UtcNow - _startedAt <= TimeSpan.FromSeconds(30))
+                        _earlyFirmwareError = true;
+                break;
+
+            case RadioStatsEvent stats:
+                HandleRadioStats(stats, generation);
+                break;
+
+            case RadioPeerEvent peer:
+                HandlePeerEvent(peer, generation);
+                break;
+
+            case RadioChannelStateEvent chState:
+                HandleChannelState(chState, generation);
+                break;
+
+            case RadioWifiYieldEvent yieldEv:
+                lock (_lock) _yieldUntil = DateTime.UtcNow + (yieldEv.On ? YieldGrace * 2 : YieldGrace);
+                break;
+
+            case RadioWifiEvent wifiEv:
+                HandleWifiEvent(wifiEv, generation);
+                break;
+
+            case RadioBssEvent bss:
+                lock (_lock)
+                    if (generation == _launchGen && _wanted)
+                        _scanPending.Add(new(bss.Ssid, bss.Bssid, bss.Channel, bss.Dbm, bss.Security));
+                break;
+
+            case RadioScanEvent scan:
+                HandleScanEvent(scan, generation);
+                break;
+        }
+    }
+
+    void HandleRadioStats(RadioStatsEvent stats, int generation)
+    {
+        if (stats is { TxSubmitted: { } submitted, TxDone: { } done, TxFailed: { } failed })
         {
             int restartOn = 0;
             lock (_lock)
@@ -187,412 +234,240 @@ public sealed partial class Supervisor
             }
             if (restartOn != 0) _ = Task.Run(() => Relaunch(restartOn));
         }
-        // The validated NIC_CAPA address is available even when the vendor WLAN returned all zeros.
-        if (TapMac.Mt7925FirmwareMac(text) is { } factoryMac)
+        if (stats.RxToUs is not null || stats.RxAwdl is not null)
         {
             lock (_lock)
-                if (_wanted && generation == _launchGen && _takenCard is { } card &&
-                    card.Profile.Module().Traits.ReportsFirmwareMac &&
-                    (_cfg.HardwareMac != factoryMac || _cfg.HardwareMacCard != card.InstanceId))
+            {
+                if (generation == _launchGen)
                 {
-                    _cfg.HardwareMac = factoryMac;
-                    _cfg.HardwareMacCard = card.InstanceId;
-                    SaveLearnedRadioSettings("hardware-mac", _cfg.Save, Say);
-                }
-        }
-        if (ParseClientAttachment(text) is { } attached)
-        {
-            lock (_lock)
-            {
-                if (generation != _launchGen) return;
-                _awdlAttached = attached;
-                ++_awdlPipeVersion;
-                Monitor.PulseAll(_lock);
-            }
-        }
-        else if (text.StartsWith("ready on channel", StringComparison.Ordinal))
-        {
-            bool bootScan, bootBackground;
-            lock (_lock)
-            {
-                if (!_wanted || generation != _launchGen) return;
-                _txStall.Reset();
-                _rxDeaf.Reset();
-                // The on-demand idle clock starts when the radio is up, not when it was
-                // woken: a slow bring-up (MT7922 waiting for DMA pages, #239) used to use
-                // up the whole idle time, so the card went back 2 s after it was ready.
-                if (State != RadioState.On) _lastUse = DateTime.UtcNow;
-                State = RadioState.On;
-                if (_cfg.CardOffBus) { _cfg.CardOffBus = false; _cfg.Save(); }
-                Monitor.PulseAll(_lock);
-                bootScan = _wantBootScan;
-                bootBackground = _pendingConnect is null;
-                _wantBootScan = false;
-                if (bootScan) _wifiDownSince = DateTime.MinValue;
-            }
-            Publish();
-            if (bootScan) WifiScan(background: bootBackground);
-        }
-        else if (text.StartsWith("bring-up failed: ", StringComparison.Ordinal))
-        {
-            lock (_lock) _detail = text[17..];
-        }
-        else if (text.StartsWith("firmware/DMA error:", StringComparison.Ordinal))
-        {
-            // BE200 #53 reports this as soon as it says ready. AX201 #50
-            // reached the same fatal path during its first Wi-Fi association.
-            lock (_lock)
-                if (Chip.Traits.EarlyFirmwareFault &&
-                    DateTime.UtcNow - _startedAt <= TimeSpan.FromSeconds(30))
-                    _earlyFirmwareError = true;
-        }
-        else if (text.StartsWith("rx: ", StringComparison.Ordinal))
-        {
-            // "... N addressed to us": transfers keep a channel move waiting.
-            var parts = text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            var i = Array.IndexOf(parts, "addressed");
-            long toUs = 0;
-            var hasToUs = i > 0 && long.TryParse(parts[i - 1].TrimEnd(','), out toUs);
-            var awdlCount = ParseAwdlCount(text);
-            if (hasToUs || awdlCount is not null)
-            {
-                lock (_lock)
-                {
-                    if (generation == _launchGen)
+                    var now = DateTime.UtcNow;
+                    if (stats.RxToUs is { } toUs)
                     {
-                        var now = DateTime.UtcNow;
-                        if (hasToUs)
-                        {
-                            if (toUs > _rxToUs) { _lastData = now; _lastUse = now; }
-                            _rxToUs = toUs;
-                        }
-                        if (awdlCount is { } awdl)
-                        {
-                            if (awdl > _rxAwdl) _lastAwdlHeard = now;
-                            _rxAwdl = awdl;
-                        }
+                        if (toUs > _rxToUs) { _lastData = now; _lastUse = now; }
+                        _rxToUs = toUs;
+                    }
+                    if (stats.RxAwdl is { } awdl)
+                    {
+                        if (awdl > _rxAwdl) _lastAwdlHeard = now;
+                        _rxAwdl = awdl;
                     }
                 }
             }
-            if (RxDeafDetector.Frames(text, "rx: ") is { } heard)
+        }
+
+        if (stats.RxFrames is { } heard)
+        {
+            bool changed;
+            lock (_lock)
             {
-                bool changed;
-                lock (_lock)
+                changed = generation == _launchGen && State == RadioState.On && Chip.Kind == ChipKind.Mt792x &&
+                          _rxDeaf.Observe(heard, _channel, DateTime.UtcNow);
+                if (changed)
+                    Say(_rxDeaf.Deaf
+                        ? "radio: the card is running but has not received a single frame; if there is Wi-Fi nearby it is stuck: " +
+                          "shut the PC down, cut its power for a minute, then start it again (#403)"
+                        : "radio: the card receives frames again");
+            }
+            if (changed) Publish();
+        }
+    }
+
+    void HandlePeerEvent(RadioPeerEvent peer, int generation)
+    {
+        if (peer.Country is { Length: 2 } country && country != _cfg.Country)
+        {
+            lock (_lock)
+            {
+                _cfg.Country = country;
+                SaveLearnedRadioSettings(peer.Source, _cfg.Save, Say);
+            }
+            Publish();
+        }
+        if (peer.Sequence is { } seq && seq.Contains(149))
+            Saw149(peer.Source);
+
+        if (peer.Channel is 44 or 149)
+        {
+            var ch = peer.Channel.Value;
+            int moveGen;
+            lock (_lock)
+            {
+                if (_cfg.PinChannel != 0 || generation != _launchGen) return;
+                if (ch == 149) Saw149(peer.Source);
+                if (_avoid5GHz) return;
+                if (_peerChannel != ch)
                 {
-                    changed = generation == _launchGen && State == RadioState.On && Chip.Kind == ChipKind.Mt792x &&
-                              _rxDeaf.Observe(heard, _channel, DateTime.UtcNow);
-                    if (changed)
-                        Say(_rxDeaf.Deaf
-                            ? "radio: the card is running but has not received a single frame; if there is Wi-Fi nearby it is stuck: " +
-                              "shut the PC down, cut its power for a minute, then start it again (#403)"
-                            : "radio: the card receives frames again");
+                    _peerChannel = ch;
+                    _peerChannelSince = DateTime.UtcNow;
                 }
-                if (changed) Publish();
+                moveGen = ++_moveGen;
+                if (_channel == ch)
+                {
+                    _cfg.PeerChannel = ch;
+                    SaveLearnedRadioSettings(peer.Source, _cfg.Save, Say);
+                    return;
+                }
+            }
+            _ = Task.Run(() => MoveWhenIdle(ch, (moveGen, generation)));
+        }
+    }
+
+    void HandleChannelState(RadioChannelStateEvent chState, int generation)
+    {
+        if (chState.Active)
+        {
+            lock (_lock) _channelOpen = true;
+            return;
+        }
+        int passiveCh;
+        lock (_lock)
+        {
+            if (_cfg.PinChannel != 0 || generation != _launchGen) return;
+            passiveCh = _channel;
+        }
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(TimeSpan.FromSeconds(30));
+            int moveGen;
+            lock (_lock)
+            {
+                if (_cfg.PinChannel != 0 || !PassiveChannelFallback(generation, passiveCh)) return;
+                moveGen = _moveGen;
+            }
+            var backTo = _cfg.StartChannel;
+            Relaunch(backTo, prepareChannelMove: () =>
+            {
+                if (!PassiveChannelFallback(generation, passiveCh)) return null;
+                return StageAutomaticChannelLearning(_cfg, 0, (moveGen, generation), (_moveGen, _launchGen), () =>
+                {
+                    _peerChannel = 0;
+                    ++_moveGen;
+                    Say($"channel {passiveCh} stayed passive: back to {backTo}");
+                });
+            });
+        });
+    }
+
+    void HandleWifiEvent(RadioWifiEvent wifiEv, int generation)
+    {
+        if (wifiEv.State == "unsupported")
+        {
+            var reason = wifiEv.UnsupportedReason ?? "";
+            string ssid;
+            bool fallback;
+            lock (_lock)
+            {
+                ssid = _staSsid;
+                _wifiError = "unsupported-network:" + reason;
+                fallback = !_userChose && ssid != "" && EffectiveMode() == NetMode.Concurrent;
+                if (fallback)
+                {
+                    _cfg.UnsupportedNetworks[ssid] = new UnsupportedNetwork { Reason = reason, SeenUtc = DateTime.UtcNow };
+                    SaveLearnedRadioSettings("wifi-unsupported", _cfg.Save, Say);
+                    _fallbackReason = reason;
+                }
+            }
+            Say($"Wi-Fi: \"{ssid}\" cannot be joined beside AirDrop ({reason})" +
+                (fallback ? "; giving the card back to Windows, AirDrop runs on demand" : ""));
+            if (fallback) _ = Task.Run(() => Stop("unsupported Wi-Fi security", giveBack: true));
+            Publish();
+            return;
+        }
+
+        var value = wifiEv.State;
+        string? rescan = null;
+        lock (_lock)
+        {
+            if (generation != _launchGen || !_wanted) return;
+            _runningStationConnected = value == "connected";
+            Monitor.PulseAll(_lock);
+            if (_wifi != value)
+            {
+                _stationVersion++;
+                _stationRecorded = false;
+            }
+            if (value == "connected")
+            {
+                if (_wifi != "connected") _connectedAt = DateTime.UtcNow;
+                _wifiDownSince = DateTime.MaxValue;
+                _wifiError = "";
+                _mtkBackgroundScans = 0;
+            }
+            else
+            {
+                _connectedAt = DateTime.MaxValue;
+                if (_wifi == "connected" || _wifiDownSince == DateTime.MaxValue) _wifiDownSince = DateTime.UtcNow;
+            }
+            _wifi = value;
+            if (value == "failed" && _runningStation is { } failed && ReferenceEquals(failed, _net))
+            {
+                var now = DateTime.UtcNow;
+                var key = (failed.Ssid, failed.Bssid.ToUpperInvariant(), failed.Channel);
+                if (failed.Bssid != "" && (!_failedAccessPoints.TryGetValue(key, out var until) || until <= now))
+                    _failedAccessPoints[key] = now + WifiSelection.FailedApCooldown;
+                if (_runningJoinOrigin != JoinOrigin.Automatic && !_userOff && !_scanBusy &&
+                    _pendingConnect is null && now - _scanAt > StaleScan)
+                {
+                    _pendingConnect = (failed.Ssid, null, null, _runningJoinOrigin, true);
+                    rescan = failed.Ssid;
+                }
             }
         }
-        else if (RxDeafDetector.Frames(text, "scan: ") is { } scanned)
+        Publish();
+        if (rescan is { } retry)
+        {
+            Say($"Wi-Fi: joining \"{retry}\" failed; scanning for it again");
+            WifiScan(retry);
+        }
+    }
+
+    void HandleScanEvent(RadioScanEvent scan, int generation)
+    {
+        if (scan.Frames is { } scanned)
         {
             lock (_lock)
                 if (generation == _launchGen) _rxDeaf.Scanned(scanned);
         }
-        else if (text.Contains("transmitting allowed here", StringComparison.Ordinal))
+        if (scan.State == "done")
         {
-            // A beacon or AWDL peer unlocked a passive 5 GHz channel (#11):
-            // do not bounce back to channel 6 after 30 s.
-            lock (_lock) _channelOpen = true;
-        }
-        else if (text.StartsWith("event: ", StringComparison.Ordinal))
-        {
-            OnEvent(text[7..].Split(' ', 2), generation);
-        }
-    }
-
-    void OnEvent(string[] e, int generation)
-    {
-        var name = e[0];
-        var value = e.Length > 1 ? e[1] : "";
-        switch (name)
-        {
-            case "peer-country":
-            case "country":
-                if (value.Length == 2 && value != _cfg.Country)
-                {
-                    lock (_lock)
-                    {
-                        _cfg.Country = value;
-                        SaveLearnedRadioSettings(name, _cfg.Save, Say);
-                    }
-                    Publish();
-                }
-                break;
-            case "peer-sequence":
-                if (value.Split(' ', 2) is [_, var seq] && seq.Split(',').Contains("149")) Saw149(name);
-                break;
-            case "peer-channel":
-                if (int.TryParse(value, out var ch) && (ch == 44 || ch == 149))
-                {
-                    int moveGen;
-                    lock (_lock)
-                    {
-                        if (_cfg.PinChannel != 0 || generation != _launchGen) break;
-                        if (ch == 149) Saw149(name);
-                        if (_avoid5GHz) break;
-                        if (_peerChannel != ch)
-                        {
-                            _peerChannel = ch;
-                            _peerChannelSince = DateTime.UtcNow;
-                        }
-                        moveGen = ++_moveGen;
-                        if (_channel == ch)
-                        {
-                            _cfg.PeerChannel = ch;
-                            SaveLearnedRadioSettings(name, _cfg.Save, Say);
-                            break;
-                        }
-                    }
-                    _ = Task.Run(() => MoveWhenIdle(ch, (moveGen, generation)));
-                }
-                break;
-            case "channel":
-                // "44 passive": no transmitting until a beacon or AWDL peer is heard, or
-                // the firmware unlocks the channel; if it stays passive, go back to 6 (#11).
-                if (value.EndsWith("active", StringComparison.Ordinal))
-                {
-                    lock (_lock) _channelOpen = true;
-                }
-                else if (value.EndsWith("passive", StringComparison.Ordinal))
-                {
-                    int passiveCh;
-                    lock (_lock)
-                    {
-                        if (_cfg.PinChannel != 0 || generation != _launchGen) break;
-                        passiveCh = _channel;
-                    }
-                    _ = Task.Run(async () =>
-                    {
-                        await Task.Delay(TimeSpan.FromSeconds(30));
-                        int moveGen;
-                        lock (_lock)
-                        {
-                            if (_cfg.PinChannel != 0 || !PassiveChannelFallback(generation, passiveCh)) return;
-                            moveGen = _moveGen;
-                        }
-                        var backTo = _cfg.StartChannel;
-                        Relaunch(backTo, prepareChannelMove: () =>
-                        {
-                            if (!PassiveChannelFallback(generation, passiveCh)) return null;
-                            return StageAutomaticChannelLearning(_cfg, 0, (moveGen, generation), (_moveGen, _launchGen), () =>
-                            {
-                                _peerChannel = 0;
-                                ++_moveGen;
-                                Say($"channel {passiveCh} stayed passive: back to {backTo}");
-                            });
-                        });
-                    });
-                }
-                break;
-            case "wifi-unsupported":
+            lock (_lock)
             {
-                /* The network's security cannot be joined (#97). If it is the one
-                 * Windows was on (not one the user picked in nekodrop), give the
-                 * card back so the PC stays online, and remember the network. */
-                string ssid;
-                bool fallback;
-                lock (_lock)
-                {
-                    ssid = _staSsid;
-                    _wifiError = "unsupported-network:" + value;
-                    fallback = !_userChose && ssid != "" && EffectiveMode() == NetMode.Concurrent;
-                    if (fallback)
-                    {
-                        _cfg.UnsupportedNetworks[ssid] = new UnsupportedNetwork { Reason = value, SeenUtc = DateTime.UtcNow };
-                        SaveLearnedRadioSettings(name, _cfg.Save, Say);
-                        _fallbackReason = value;
-                    }
-                }
-                Say($"Wi-Fi: \"{ssid}\" cannot be joined beside AirDrop ({value})" +
-                    (fallback ? "; giving the card back to Windows, AirDrop runs on demand" : ""));
-                if (fallback) _ = Task.Run(() => Stop("unsupported Wi-Fi security", giveBack: true));
-                Publish();
-                break;
+                if (generation != _launchGen || !_wanted) return;
+                var on24 = _caps.StationOn24GHz;
+                _scan = _scanPending.Where(ap => WifiSelection.Supports(ap, on24)).ToList();
+                _scanPending = [];
+                _scanBusy = false;
+                _mtkBackgroundScanSsid = null;
+                _scanAt = DateTime.UtcNow;
+                foreach (var key in _failedAccessPoints.Where(p => p.Value <= _scanAt).Select(p => p.Key).ToArray())
+                    _failedAccessPoints.Remove(key);
             }
-            case "wifi-yield":
-                // The radio pauses the station during AirDrop transfers: the
-                // gateway cannot answer then, and the probe must not rejoin.
-                // A pause lasts at most 20 s, so "on" needs no "off" to expire.
-                lock (_lock) _yieldUntil = DateTime.UtcNow + (value == "on" ? YieldGrace * 2 : YieldGrace);
-                break;
-            case "wifi":
-                string? rescan = null;
-                lock (_lock)
-                {
-                    if (generation != _launchGen || !_wanted) break;
-                    _runningStationConnected = value == "connected";
-                    Monitor.PulseAll(_lock);
-                    if (_wifi != value)
-                    {
-                        _stationVersion++;
-                        _stationRecorded = false;
-                    }
-                    if (value == "connected")
-                    {
-                        if (_wifi != "connected") _connectedAt = DateTime.UtcNow;
-                        _wifiDownSince = DateTime.MaxValue;
-                        _wifiError = "";
-                        _mtkBackgroundScans = 0;
-                    }
-                    else
-                    {
-                        _connectedAt = DateTime.MaxValue;
-                        if (_wifi == "connected" || _wifiDownSince == DateTime.MaxValue) _wifiDownSince = DateTime.UtcNow;
-                    }
-                    _wifi = value;
-                    if (value == "failed" && _runningStation is { } failed && ReferenceEquals(failed, _net))
-                    {
-                        var now = DateTime.UtcNow;
-                        var key = (failed.Ssid, failed.Bssid.ToUpperInvariant(), failed.Channel);
-                        if (failed.Bssid != "" && (!_failedAccessPoints.TryGetValue(key, out var until) || until <= now))
-                            _failedAccessPoints[key] = now + WifiSelection.FailedApCooldown;
-                        // Let the next background scan look at other SSIDs after
-                        // an automatic attempt. A manual/Windows choice can still
-                        // look for a new BSSID for the same SSID (e.g. hotspot #27).
-                        if (_runningJoinOrigin != JoinOrigin.Automatic && !_userOff && !_scanBusy &&
-                            _pendingConnect is null && now - _scanAt > StaleScan)
-                        {
-                            _pendingConnect = (failed.Ssid, null, null, _runningJoinOrigin, true);
-                            rescan = failed.Ssid;
-                        }
-                    }
-                }
-                Publish();
-                if (rescan is { } retry)
-                {
-                    Say($"Wi-Fi: joining \"{retry}\" failed; scanning for it again");
-                    WifiScan(retry);
-                }
-                break;
-            case "bss":
-            {
-                // "<bssid> <channel> <dBm> <security> <ssid hex>"
-                var f = value.Split(' ');
-                if (f.Length == 5 && int.TryParse(f[1], out var bch) && int.TryParse(f[2], out var dbm))
-                {
-                    string ssid;
-                    try { ssid = System.Text.Encoding.UTF8.GetString(Convert.FromHexString(f[4])); }
-                    catch (FormatException) { break; }
-                    lock (_lock)
-                        if (generation == _launchGen && _wanted)
-                            _scanPending.Add(new(ssid, f[0], bch, dbm, f[3]));
-                }
-                break;
-            }
-            case "scan-done":
-                lock (_lock)
-                {
-                    if (generation != _launchGen || !_wanted) break;
-                    // Keep all eligible BSSIDs for retries and band selection.
-                    // The client's snapshot still shows one row per network name.
-                    var on24 = _caps.StationOn24GHz;
-                    _scan = _scanPending.Where(ap => WifiSelection.Supports(ap, on24)).ToList();
-                    _scanPending = [];
-                    _scanBusy = false;
-                    _mtkBackgroundScanSsid = null;
-                    _scanAt = DateTime.UtcNow;
-                    foreach (var key in _failedAccessPoints.Where(p => p.Value <= _scanAt).Select(p => p.Key).ToArray())
-                        _failedAccessPoints.Remove(key);
-                }
-                Publish();
-                _ = Task.Run(AfterScan);
-                break;
-            case "scan-interrupted":
-                string? pendingSsid = null;
-                lock (_lock)
-                {
-                    _scanPending = [];
-                    _scanBusy = false;
-                    _scanAt = DateTime.UtcNow;
-                    if (_mtkBackgroundScanSsid is { } hidden) _hiddenProbed.Remove(hidden);
-                    _mtkBackgroundScanSsid = null;
-                    if (value == "air-drop")
-                    {
-                        pendingSsid = _pendingConnect?.Ssid;
-                    }
-                    else if (_pendingConnect is not null)
-                    {
-                        _pendingConnect = null;
-                        _pendingScans = 0;
-                        _wifiError = "could not return to the AirDrop channel during the scan";
-                    }
-                }
-                Publish();
-                if (pendingSsid is not null) WifiScan(pendingSsid);
-                break;
+            Publish();
+            _ = Task.Run(AfterScan);
         }
-    }
-}
-
-/// <summary>
-/// Notices a radio whose transmit has stopped: frames in flight ("submitted" minus
-/// "done" and "failed" from its "tx:" lines) and no TX status coming back for <see cref="Limit"/>.
-/// </summary>
-internal sealed class TxStallDetector
-{
-    public static readonly TimeSpan Limit = TimeSpan.FromSeconds(15);
-    /// <summary>Fewer frames than this in flight is ordinary waiting, not a stall.</summary>
-    public const long MinInFlight = 32;
-    long _completed = -1;
-    DateTime _since;
-
-    /// <summary>True when the transmit has been stuck for <see cref="Limit"/>; call <see cref="Reset"/> after acting on it.</summary>
-    public bool Observe(long submitted, long done, long failed, DateTime now)
-    {
-        var completed = done + failed;
-        if (completed != _completed || submitted - completed < MinInFlight)
+        else if (scan.State == "interrupted")
         {
-            _completed = completed;
-            _since = now;
-            return false;
+            string? pendingSsid = null;
+            lock (_lock)
+            {
+                _scanPending = [];
+                _scanBusy = false;
+                _scanAt = DateTime.UtcNow;
+                if (_mtkBackgroundScanSsid is { } hidden) _hiddenProbed.Remove(hidden);
+                _mtkBackgroundScanSsid = null;
+                if (scan.Reason == "air-drop")
+                {
+                    pendingSsid = _pendingConnect?.Ssid;
+                }
+                else if (_pendingConnect is not null)
+                {
+                    _pendingConnect = null;
+                    _pendingScans = 0;
+                    _wifiError = "could not return to the AirDrop channel during the scan";
+                }
+            }
+            Publish();
+            if (pendingSsid is not null) WifiScan(pendingSsid);
         }
-        return now - _since >= Limit;
-    }
-
-    public bool Observe(long submitted, long done, DateTime now) => Observe(submitted, done, 0, now);
-
-    public void Reset() => _completed = -1;
-}
-
-/// <summary>
-/// Notices a card that runs but hears nothing (#403). A quiet 5 GHz channel alone is
-/// ordinary, so it also takes a whole scan without a frame, or a 2.4 GHz channel.
-/// </summary>
-internal sealed class RxDeafDetector
-{
-    public static readonly TimeSpan Limit = TimeSpan.FromSeconds(60);
-    DateTime _since = DateTime.MinValue;
-    bool _emptyScan;
-
-    public bool Deaf { get; private set; }
-
-    /// <summary>N in "rx: N frames, ..." or "scan: N frames ...", null for any other line.</summary>
-    public static long? Frames(string text, string prefix) =>
-        text.StartsWith(prefix, StringComparison.Ordinal) && text[prefix.Length..].Split(' ', 3) is [var n, var unit, ..] &&
-        unit.TrimEnd(',') == "frames" && long.TryParse(n, out var frames) ? frames : null;
-
-    public void Scanned(long frames) => _emptyScan = frames == 0;
-
-    /// <summary>`frames` is the radio's total since it started. True when <see cref="Deaf"/> changed.</summary>
-    public bool Observe(long frames, int channel, DateTime now)
-    {
-        var was = Deaf;
-        if (frames > 0) { _since = DateTime.MinValue; Deaf = false; }
-        else if (_since == DateTime.MinValue) _since = now;
-        else if (now - _since >= Limit && (_emptyScan || channel is > 0 and <= 14)) Deaf = true;
-        return Deaf != was;
-    }
-
-    public void Reset()
-    {
-        _since = DateTime.MinValue;
-        _emptyScan = Deaf = false;
     }
 }

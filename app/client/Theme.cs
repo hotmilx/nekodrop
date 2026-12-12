@@ -197,11 +197,11 @@ public static class Theme
     public const int MinSchemaVersion = 1;
     public const int CurrentSchemaVersion = 2;
     public const int MaxJsonThemeBytes = 256 * 1024;
-    public const int MaxZipPackBytes = 16 * 1024 * 1024;
+    public const int MaxZipPackBytes = ThemeFormat.MaxZipPackBytes;
     public const int MaxZipEntries = 64;
     public const int MaxAssetBytes = 4 * 1024 * 1024;
-    public const string FileExtension = ".nekotheme";
-    public const string AltFileExtension = ".nekotheme.json";
+    public const string FileExtension = ThemeFormat.FileExtension;
+    public const string AltFileExtension = ThemeFormat.AltFileExtension;
     public const string Colourful = "colourful";
     public const string Ink = "ink";
     public const string Comic = "comic";

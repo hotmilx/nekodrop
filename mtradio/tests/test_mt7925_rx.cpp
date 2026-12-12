@@ -16,10 +16,10 @@ constexpr uint32_t tx_cidx(unsigned ring) { return mt::kTxRingBase + ring * mt::
 
 // Link an in-memory register proxy so the real RX and MCU paths can run offline.
 RegProxy::~RegProxy() = default;
-bool RegProxy::open(std::string &) { return false; }
+bool RegProxy::open(std::string &, uint16_t, uint16_t) { return false; }
 uint32_t RegProxy::read32(uint32_t) { return ~0u; }
-void RegProxy::write32(uint32_t reg, uint32_t value) { writes.emplace_back(reg, value); }
-void RegProxy::write8(uint32_t, uint8_t) {}
+bool RegProxy::write32(uint32_t reg, uint32_t value) { writes.emplace_back(reg, value); return true; }
+bool RegProxy::write8(uint32_t, uint8_t) { return true; }
 void RegProxy::set_bits(uint32_t, uint32_t) {}
 void RegProxy::clear_bits(uint32_t, uint32_t) {}
 bool RegProxy::batch(std::vector<RegOp> &) { return false; }

@@ -1,5 +1,5 @@
 {
-  "api": 2,
+  "api": 3,
   "builtin": true,
   "id": "org.nekodrop.dragfloat",
   "module": "dragfloat",

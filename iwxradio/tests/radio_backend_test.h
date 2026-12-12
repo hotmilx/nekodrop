@@ -15,7 +15,7 @@
 #include <cstdio>
 #include <string>
 
-#include "../src/radio_backend.h"
+#include "radio_backend.h"
 
 namespace radio_backend_test {
 
@@ -98,32 +98,23 @@ inline int run() {
     if (!ok) failures++;
   };
   constexpr RadioCapabilities iwx = radio::iwx_capabilities();
-  constexpr RadioCapabilities kern = radio::kernel_capabilities();
   constexpr RadioCapabilities dev = devourer_capabilities();
 
   /* The matrix (docs/HARDWARE.md, "The radio's backend contract"). */
-  check(radio::validate_capabilities(iwx) && radio::validate_capabilities(kern) && radio::validate_capabilities(dev),
-        "iwx, kernel and devourer capability sets are consistent");
-  check(std::string(iwx.backend) == "iwx" && iwx.supports_station && !iwx.windows_owns_station &&
+  check(radio::validate_capabilities(iwx) && radio::validate_capabilities(dev),
+        "iwx and devourer capability sets are consistent");
+  check(std::string(iwx.backend) == "iwx" && iwx.supports_station &&
             iwx.supports_umac_scan && iwx.supports_rx_ba && iwx.supports_promiscuous_toggle &&
             iwx.supports_aggregate && iwx.supports_batched_kick && iwx.supports_country_notice &&
             iwx.supports_set_country && iwx.enforces_passive_channel && iwx.max_tx_window == 64,
         "iwx: everything, TX window up to 64");
-  check(std::string(kern.backend) == "kernel" && !kern.supports_station && kern.windows_owns_station &&
-            !kern.supports_umac_scan && kern.supports_rx_ba && kern.supports_promiscuous_toggle &&
-            !kern.supports_aggregate && !kern.supports_batched_kick && !kern.supports_country_notice &&
-            kern.supports_set_country && kern.enforces_passive_channel && kern.max_tx_window == 64,
-        "kernel: Windows owns the station; Block Ack, promiscuous, country, passive rule; no A-MPDU");
-  check(!dev.supports_station && !dev.windows_owns_station && !dev.supports_umac_scan && !dev.supports_rx_ba &&
+  check(!dev.supports_station && !dev.supports_umac_scan && !dev.supports_rx_ba &&
             !dev.supports_aggregate && !dev.supports_batched_kick && !dev.enforces_passive_channel,
         "devourer stand-in: listener and injector only");
 
   /* Inconsistent sets are refused. */
   {
     RadioCapabilities c = iwx;
-    c.windows_owns_station = true;
-    check(!radio::validate_capabilities(c), "refused: station on the backend and on Windows");
-    c = iwx;
     c.supports_rx_ba = false;
     check(!radio::validate_capabilities(c), "refused: aggregate without receive Block Ack");
     c = iwx;
@@ -135,7 +126,7 @@ inline int run() {
     c = iwx;
     c.max_tx_window = 4;
     check(!radio::validate_capabilities(c), "refused: TX window below the default 8");
-    c = kern;
+    c = iwx;
     c.enforces_passive_channel = false;
     c.supports_country_notice = true;
     check(!radio::validate_capabilities(c), "refused: country notice without channel flags");
@@ -144,17 +135,13 @@ inline int run() {
     check(!radio::validate_capabilities(c), "refused: no backend name");
   }
 
-  /* TX window: what radio_main did before the contract, for iwx and kernel. */
+  /* TX window: what radio_main does for iwx and devourer. */
   {
     const radio::TxConfig i8 = radio::resolve_tx_config(8, iwx), i48 = radio::resolve_tx_config(48, iwx);
     check(i8.window == 8 && !i8.batch_kick && i8.initial_rate_step == 0 && !i8.window_clamped,
           "iwx default: window 8, no batch doorbell, ladder from step 0");
     check(i48.window == 48 && i48.batch_kick && i48.initial_rate_step == 1 && !i48.window_clamped,
           "iwx faster sending (48): window 48, batch doorbell, ladder from step 1");
-    const radio::TxConfig k8 = radio::resolve_tx_config(8, kern), k48 = radio::resolve_tx_config(48, kern);
-    check(k8.window == 8 && !k8.batch_kick && k8.initial_rate_step == 0, "kernel default: window 8, step 0");
-    check(k48.window == 48 && !k48.batch_kick && k48.initial_rate_step == 1 && !k48.window_clamped,
-          "kernel --tx-window 48: window 48 and step 1 as before, the driver rings its own doorbell");
     const radio::TxConfig d48 = radio::resolve_tx_config(48, dev);
     check(d48.window == 8 && d48.window_clamped && !d48.batch_kick && d48.initial_rate_step == 0,
           "devourer --tx-window 48: clamped to its maximum 8");
@@ -164,10 +151,9 @@ inline int run() {
   {
     const uint32_t passive = 0, active = radio::kChannelActiveFlag;
     check(radio::channel_allows_tx(6, passive, false, iwx), "2.4 GHz always allows sending");
-    check(!radio::channel_allows_tx(44, passive, false, iwx) && !radio::channel_allows_tx(44, passive, false, kern),
-          "passive 44 holds frames on iwx and kernel");
+    check(!radio::channel_allows_tx(44, passive, false, iwx), "passive 44 holds frames on iwx");
     check(radio::channel_allows_tx(44, passive, true, iwx), "a beacon or AWDL peer heard unlocks 44");
-    check(radio::channel_allows_tx(44, active, false, kern), "active 44 allows sending");
+    check(radio::channel_allows_tx(44, active, false, iwx), "active 44 allows sending");
     check(radio::channel_allows_tx(44, passive, false, dev), "no channel flags: no passive rule");
   }
 
@@ -179,24 +165,19 @@ inline int run() {
               !radio::should_start_passive_discovery_scan(false, true, false, iwx) &&
               !radio::should_start_passive_discovery_scan(false, false, true, iwx),
           "no discovery scan when sending is allowed or a scan is on its way");
-    check(!radio::should_start_passive_discovery_scan(false, false, false, kern) &&
-              !radio::should_start_passive_discovery_scan(false, false, false, dev),
+    check(!radio::should_start_passive_discovery_scan(false, false, false, dev),
           "no discovery scan without a firmware scan and country notice");
     check(!radio::is_scan_complete(false, false, 99999, iwx), "no scan, nothing completes");
     check(!radio::is_scan_complete(true, false, 300, iwx) && radio::is_scan_complete(true, false, 301, iwx),
           "firmware scan: done once the firmware says so, after 300 ms");
     check(!radio::is_scan_complete(true, true, 15000, iwx) && radio::is_scan_complete(true, true, 15001, iwx),
           "firmware scan still running: ends after 15 s");
-    check(!radio::is_scan_complete(true, false, 2000, kern) && radio::is_scan_complete(true, false, 2001, kern),
-          "listening scan (kernel): 2 s");
-    check(radio::is_scan_complete(true, false, 2001, dev), "listening scan (devourer): 2 s");
+    check(!radio::is_scan_complete(true, false, 2000, dev) && radio::is_scan_complete(true, false, 2001, dev),
+          "listening scan (devourer): 2 s");
   }
 
   /* Station policy wording. */
   check(radio::station_policy_message(iwx).empty(), "iwx runs the station");
-  check(radio::station_policy_message(kern) ==
-            "station config ignored: Windows runs the station on the kernel driver",
-        "kernel: the line the radio always printed");
   check(radio::station_policy_message(dev) == "station config ignored: backend devourer has no Wi-Fi station",
         "devourer: names the backend");
 
@@ -204,7 +185,7 @@ inline int run() {
    * to installer/report.ps1 (its error filter is case-insensitive) or to
    * Supervisor.cs (prefixes it acts on). */
   {
-    const RadioCapabilities all[] = {iwx, kern, dev};
+    const RadioCapabilities all[] = {iwx, dev};
     for (const auto &c : all) {
       const std::string s = radio::format_capabilities_summary(c);
       const char *hit = report_trigger(s);
@@ -213,8 +194,8 @@ inline int run() {
             hit ? hit : "summary line is plain information");
     }
     check(radio::format_capabilities_summary(iwx).find("tx-window up to 64") != std::string::npos &&
-              radio::format_capabilities_summary(kern).find("station windows") != std::string::npos,
-          "summary names the window and who owns the station");
+              radio::format_capabilities_summary(iwx).find("station yes") != std::string::npos,
+          "summary names the window and station support");
   }
 
   /* Experimental fast passive-channel unlock (#11): off keeps the one scan

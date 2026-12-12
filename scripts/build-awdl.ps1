@@ -27,6 +27,13 @@ $make = if (Test-Path "$MinGW\mingw32-make.exe") { "$MinGW\mingw32-make.exe" } e
 if ($LASTEXITCODE -ne 0) { throw "cmake configure failed ($LASTEXITCODE)" }
 & $tools.CMake --build $build
 if ($LASTEXITCODE -ne 0) { throw "build failed ($LASTEXITCODE)" }
+foreach ($t in 'bh_watchdog_test.exe', 'slave_frame_test.exe') {
+  $testExe = Join-Path $build $t
+  if (Test-Path $testExe) {
+    & $testExe
+    if ($LASTEXITCODE -ne 0) { throw "$t failed ($LASTEXITCODE)" }
+  }
+}
 
 $wintun = "$winawdl\deps\wintun\wintun.dll"
 if (-not (Test-Path $wintun)) {

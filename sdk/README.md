@@ -1,0 +1,60 @@
+# NekoDrop Plugin SDKs
+
+NekoDrop exposes two stable out-of-process plugin protocols so third-party developers can add sharing transports, desktop integrations, or Wi-Fi adapter radio drivers without modifying the core codebase.
+
+## 1. User-Mode Plugins (`NPP-User v3`)
+
+- **Manifest schema**: [`protocol/npp-user-v3.schema.json`](protocol/npp-user-v3.schema.json)
+- **Python SDK (zero dependencies)**: [`plugin-python/nekodrop_sdk.py`](plugin-python/nekodrop_sdk.py)
+- **.NET 8 SDK (zero WPF dependencies)**: [`plugin-dotnet/NekoDrop.PluginSdk/`](plugin-dotnet/NekoDrop.PluginSdk/)
+- **Packaging tool**: `scripts/pack-plugin.ps1 <plugin-dir> -Out build/plugins`
+
+### What's New in `api: 3` (100% compatible with `api: 1` and `api: 2`)
+
+- **`kind: "integration"`**: Third-party plugins are no longer limited to `"transport"`. Integration plugins run even when no LAN IPv4 address is active.
+- **`capabilities` array**:
+  - `dynamic-network` (or permission `network-events`): receives `{"do":"network","address":"...","prefix":24}` in place instead of restarting the worker when the PC switches networks.
+  - `radio-yield`: receives `{"do":"radio_yield","on":true|false}` while AirDrop is transferring.
+  - `send-urls` (with permission `send-urls`): receives `{"do":"send_urls","id":"...","peer":"...","urls":[...]}`.
+  - `qr-pairing`, `relay-eligible`: declarative metadata for UI and routing extensions.
+- **Permission `service-state`**: receives sanitized `{"do":"service_state","radio":...,"mode":...,"effectiveMode":...,"channel":...,"wifi":...,"stationTapId":...}` updates. Wi-Fi passwords, SSIDs, and scan lists are stripped by the host.
+
+### Quick Start (Python)
+
+```python
+from nekodrop_sdk import NekoDropPlugin, ServiceState
+
+class MyPlugin(NekoDropPlugin):
+    def on_service_state(self, state: ServiceState) -> None:
+        self.log(f"radio={state.radio} mode={state.effective_mode} tap={state.station_tap_id}")
+
+    def on_send_urls(self, send_id: str, peer: str, urls: list[str]) -> None:
+        self.emit_send(send_id, "sent")
+
+if __name__ == "__main__":
+    MyPlugin().run()
+```
+
+### Quick Start (.NET 8)
+
+Reference `sdk/plugin-dotnet/NekoDrop.PluginSdk/NekoDrop.PluginSdk.csproj`, subclass `NekoDropPluginBase`, and call `await new MyPlugin().RunAsync(args);`.
+
+---
+
+## 2. Service-Side Radio Adapter Plugins (`NPP-Radio v1`)
+
+- **Manifest schema**: [`protocol/npp-radio-v1.schema.json`](protocol/npp-radio-v1.schema.json)
+- **Shared C++20 SDK**: [`../radiocommon/`](../radiocommon/)
+  - `radiocommon/include/proxy.h` — UMDF `RegProxy` client
+  - `radiocommon/include/dma.h` — `< 4 GiB` DMA page pool & best-fit allocator
+  - `radiocommon/include/pipe_server.h` — AWDL frame named-pipe + shared-memory server
+  - `radiocommon/include/radiocommon/radio_json.h` — NPP-Radio v1 JSON-Lines control emitter & stdin command parser
+
+### Trust & Deployment Model
+
+External radio plugins live in `%ProgramData%\nekodrop\radios\<plugin-id>\` alongside:
+
+1. `radio.json` declaring PCIe (`bus: "pci"`) or USB (`bus: "usb"`) hardware IDs, `entry.exe`, and `entry.exeSha256`.
+2. `radio.json.sig` — base64 ECDSA P-256 signature over `radio.json` verified against `ServiceProtocol.TrustedRadioPublicKeys`.
+
+For local development before signing, an administrator can enable `AllowUnsignedLocalRadioPlugins: true` in `%ProgramData%\nekodrop\config.json`.

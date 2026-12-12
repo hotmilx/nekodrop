@@ -90,6 +90,7 @@ public sealed partial class App
         Model.ModeNotice = radio == "error" || fallback != "" || wifi.StartsWith("unsupported") || wifi == "failed"
             ? Model.Detail : mode == "concurrent" && stateMode == "ondemand" ? L.T("mode.effectiveOnDemand") : "";
         _quickModes?.Observe(Model.Mode);
+        Protocols.NotifyServiceState(o);
         RefreshTrayStatus();
     }
 

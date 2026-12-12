@@ -1,0 +1,18 @@
+{
+  "api": 1,
+  "id": "nekodrop-rtw89radio",
+  "name": "Realtek RTL8922AE (rtw89radio)",
+  "version": "2.9.5",
+  "author": "nekodrop",
+  "exe": "nekodrop-radio-rtw89.exe",
+  "stop": "quit-check-exit",
+  "grammar": "realtek",
+  "capabilities": {
+    "concurrentWifi": false,
+    "highThroughput": true,
+    "structuredEvents": false
+  },
+  "adapters": [
+    { "bus": "pcie", "vendorId": "10EC", "deviceId": "8922", "vendorName": "Realtek", "familyName": "RTL8922AE", "vendorProviderPatterns": ["Realtek"], "minBarBytes": "0x100000" }
+  ]
+}

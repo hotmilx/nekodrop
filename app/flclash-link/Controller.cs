@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
-using System.Collections;
 using System.Globalization;
+using System.Management;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -229,50 +229,28 @@ internal sealed class Controller : IDisposable
     static Dictionary<int, ProcessRow> ProcessInfo(int pid, int helper)
     {
         var result = new Dictionary<int, ProcessRow>();
-        var type = Type.GetTypeFromProgID("WbemScripting.SWbemLocator", throwOnError: true)!;
-        dynamic locator = Activator.CreateInstance(type)!;
-        try
+        using var searcher = new ManagementObjectSearcher(
+            @"root\cimv2",
+            $"SELECT ProcessId,Name,ParentProcessId,SessionId,CreationDate FROM Win32_Process WHERE ProcessId={pid} OR ProcessId={helper}");
+        using var rows = searcher.Get();
+        foreach (ManagementBaseObject row in rows)
         {
-            dynamic svc = locator.ConnectServer(".", @"root\cimv2");
-            try
+            using (row)
             {
-                dynamic rows = svc.ExecQuery("SELECT ProcessId,Name,ParentProcessId,SessionId,CreationDate FROM Win32_Process WHERE " +
-                                             $"ProcessId={pid} OR ProcessId={helper}");
-                try
-                {
-                    foreach (dynamic row in (IEnumerable)rows)
-                    {
-                        try
-                        {
-                            string date = (string)Property(row, "CreationDate");
-                            if (date.Length != 25 || !int.TryParse(date[21..], CultureInfo.InvariantCulture, out int offset) ||
-                                !DateTime.TryParseExact(date[..21], "yyyyMMddHHmmss.ffffff", CultureInfo.InvariantCulture,
-                                                        DateTimeStyles.None, out var created)) continue;
-                            result[Convert.ToInt32(Property(row, "ProcessId"))] = new ProcessRow((string)Property(row, "Name"),
-                                Convert.ToInt32(Property(row, "ParentProcessId")), Convert.ToInt32(Property(row, "SessionId")),
-                                created.AddMinutes(-offset));
-                        }
-                        finally { Marshal.ReleaseComObject(row); }
-                    }
-                }
-                finally { Marshal.ReleaseComObject(rows); }
+                if (row["CreationDate"] is not string date || date.Length != 25 ||
+                    !int.TryParse(date[21..], CultureInfo.InvariantCulture, out int offset) ||
+                    !DateTime.TryParseExact(date[..21], "yyyyMMddHHmmss.ffffff", CultureInfo.InvariantCulture,
+                                            DateTimeStyles.None, out var created))
+                    continue;
+                if (row["Name"] is not string name) continue;
+                result[Convert.ToInt32(row["ProcessId"], CultureInfo.InvariantCulture)] = new ProcessRow(
+                    name,
+                    Convert.ToInt32(row["ParentProcessId"], CultureInfo.InvariantCulture),
+                    Convert.ToInt32(row["SessionId"], CultureInfo.InvariantCulture),
+                    created.AddMinutes(-offset));
             }
-            finally { Marshal.ReleaseComObject(svc); }
         }
-        finally { Marshal.ReleaseComObject(locator); }
         return result;
-    }
-
-    static object Property(dynamic row, string name)
-    {
-        dynamic properties = row.Properties_;
-        try
-        {
-            dynamic value = properties.Item(name, 0);
-            try { return value.Value; }
-            finally { Marshal.ReleaseComObject(value); }
-        }
-        finally { Marshal.ReleaseComObject(properties); }
     }
 
     static int RunningHelperPid(string name)

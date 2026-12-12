@@ -207,22 +207,13 @@ public static class Card
     /// foreign WinUSB. PCI keeps the service-name test (unchanged).
     /// </summary>
     public static bool TakenByOurProxy(Info card) =>
-        TakenByProxy(card) && (card.Profile.Bus != "USB" ||
+        TakenByProxy(card) && (card.Profile.Bus != CardCatalog.UsbBus ||
             string.Equals(card.Provider, card.Profile.ProxyProvider, StringComparison.OrdinalIgnoreCase));
-
-    /// <summary>
-    /// The card is bound to nekodrop-wlan.sys: Windows' Wi-Fi and AWDL on one
-    /// driver. Only for cards that driver supports (all the Intel ones).
-    /// </summary>
-    public static bool ByKernelDriver(Info card) =>
-        card.Profile.Capabilities.SupportsKernelDriver &&
-        string.Equals(card.Service, "nekodrop-wlan", StringComparison.OrdinalIgnoreCase);
-
     internal static bool VendorDriverStarted(Info? card, string instanceId, string inf) =>
         card is { Started: true, Problem: 0, Service.Length: > 0, InfPath.Length: > 0 } &&
         card.InstanceId.Equals(instanceId, StringComparison.OrdinalIgnoreCase) &&
         Path.GetFileName(card.InfPath).Equals(Path.GetFileName(inf), StringComparison.OrdinalIgnoreCase) &&
-        !BoundToProxy(card) && !ByKernelDriver(card);
+        !BoundToProxy(card);
 
     static readonly CardBindings Bindings = new();
     internal static Task? PendingBind(string hardwareId) => Bindings.Pending(hardwareId);

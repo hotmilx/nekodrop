@@ -1,0 +1,393 @@
+// SPDX-License-Identifier: GPL-2.0-only
+//! Machine-wide service settings, persisted as `service.json`.
+//!
+//! This mirrors `app/service/Config.cs`: a camel-case JSON document with
+//! tolerant defaults so a missing, unreadable, or partially written file never
+//! stops the service from starting.
+
+use serde::{Deserialize, Deserializer, Serialize};
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+/// How Wi-Fi and AirDrop share the radio.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NetMode {
+    /// The driver joins the Wi-Fi network beside AWDL.
+    #[serde(alias = "Concurrent", alias = "CONCURRENT")]
+    Concurrent,
+    /// Windows keeps the Wi-Fi card between AirDrop sessions.
+    #[serde(alias = "OnDemand", alias = "ONDEMAND")]
+    OnDemand,
+    /// AirDrop stays off.
+    #[serde(alias = "Off", alias = "OFF")]
+    Off,
+}
+
+impl NetMode {
+    /// The lower-case spelling used on the control-pipe wire.
+    pub fn as_wire_str(self) -> &'static str {
+        match self {
+            NetMode::Concurrent => "concurrent",
+            NetMode::OnDemand => "ondemand",
+            NetMode::Off => "off",
+        }
+    }
+
+    /// Parses a wire spelling, case-insensitively.
+    pub fn parse_wire(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "concurrent" => Some(NetMode::Concurrent),
+            "ondemand" => Some(NetMode::OnDemand),
+            "off" => Some(NetMode::Off),
+            _ => None,
+        }
+    }
+}
+
+impl Default for NetMode {
+    fn default() -> Self {
+        NetMode::Concurrent
+    }
+}
+
+/// A network the station found it cannot join beside AirDrop, by SSID.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct UnsupportedNetwork {
+    pub reason: String,
+    pub seen_utc: String,
+}
+
+impl Default for UnsupportedNetwork {
+    fn default() -> Self {
+        Self {
+            reason: String::new(),
+            seen_utc: String::new(),
+        }
+    }
+}
+
+/// The settings stored in `%ProgramData%\nekodrop\service.json`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ServiceConfig {
+    /// How Wi-Fi and AirDrop share the card.
+    #[serde(default, deserialize_with = "deserialize_net_mode")]
+    pub mode: NetMode,
+    /// Tray Quit leaves the adapter with Windows until the desktop app reopens.
+    pub paused_after_quit: bool,
+    /// The AWDL channel to start on; the peer's channel is followed from there.
+    pub start_channel: i32,
+    /// Last country learned from a peer or a network, `""` if none.
+    pub country: String,
+    /// Last 5 GHz channel a peer used (44 or 149), 0 if none.
+    pub peer_channel: i32,
+    /// Keep AirDrop on this channel instead of following peers, 0 = automatic.
+    pub pin_channel: i32,
+    /// A peer's channel sequence has included 149 here, so 149 is a safe fallback.
+    pub peer_visits_149: bool,
+    /// Experimental fast unlock of a passive 5 GHz AWDL channel.
+    pub fast_unlock: bool,
+    /// Experimental coexistence plan (`radio --coex-plan`).
+    pub coex_plan: bool,
+    /// Experimental high-throughput mode (`awdld -H -M 1500`).
+    pub high_throughput: bool,
+    /// Reuse one AWDL address for every radio start in a Windows session.
+    pub stable_awdl_address: bool,
+    /// Experimental station data-plane acceleration.
+    pub data_plane_accel: bool,
+    /// Experimental Wi-Fi 6 for nekodrop's own station (`sta.conf he=1`).
+    pub station_wifi6: bool,
+    /// Show the router the MAC address Windows' Wi-Fi adapter was using.
+    pub keep_windows_mac: bool,
+    /// The last MAC address Windows' Wi-Fi adapter used.
+    pub windows_mac: String,
+    /// The factory MAC address reported by the radio.
+    pub hardware_mac: String,
+    /// The TAP selected for the last user-mode station.
+    pub station_tap_id: Option<uuid::Uuid>,
+    /// The user's manual card choice (`PCI\VEN_xxxx&DEV_yyyy`), `""` for automatic.
+    pub manual_card: String,
+    /// The user's manual model key, `""` for automatic.
+    pub manual_model: String,
+    /// In on-demand mode, give the card back shortly after a transfer completes.
+    pub quick_release_ondemand: bool,
+    /// Seconds without AirDrop use before on-demand mode gives the card back.
+    pub idle_seconds: i32,
+    /// The card was last seen off the PCIe bus; handing it back could freeze Windows.
+    pub card_off_bus: bool,
+    /// Developer switch: allow unsigned local NPP-Radio v1 plugins.
+    pub allow_unsigned_local_radio_plugins: bool,
+    /// Networks the station cannot join beside AirDrop, by SSID.
+    pub unsupported_networks: BTreeMap<String, UnsupportedNetwork>,
+}
+
+impl Default for ServiceConfig {
+    fn default() -> Self {
+        Self {
+            mode: NetMode::Concurrent,
+            paused_after_quit: false,
+            start_channel: 6,
+            country: String::new(),
+            peer_channel: 0,
+            pin_channel: 0,
+            peer_visits_149: false,
+            fast_unlock: false,
+            coex_plan: false,
+            high_throughput: false,
+            stable_awdl_address: true,
+            data_plane_accel: false,
+            station_wifi6: false,
+            keep_windows_mac: true,
+            windows_mac: String::new(),
+            hardware_mac: String::new(),
+            station_tap_id: None,
+            manual_card: String::new(),
+            manual_model: String::new(),
+            quick_release_ondemand: false,
+            idle_seconds: 90,
+            card_off_bus: false,
+            allow_unsigned_local_radio_plugins: false,
+            unsupported_networks: BTreeMap::new(),
+        }
+    }
+}
+
+impl ServiceConfig {
+    /// Loads settings from `path`; any failure yields defaults.
+    pub fn load(path: &Path) -> Self {
+        fs::read_to_string(path)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default()
+    }
+
+    /// Writes settings atomically through `path.tmp` followed by a rename.
+    pub fn save(&self, path: &Path) -> io::Result<()> {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)?;
+            }
+        }
+
+        let bytes = serde_json::to_vec_pretty(self)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        let tmp = tmp_path(path);
+        {
+            let mut file = fs::File::create(&tmp)?;
+            file.write_all(&bytes)?;
+            file.flush()?;
+            file.sync_all()?;
+        }
+
+        match fs::rename(&tmp, path) {
+            Ok(()) => Ok(()),
+            Err(first_error) => {
+                // Windows refuses to rename onto an existing file. Remove the
+                // destination and retry once; on Unix the first rename already
+                // replaced it atomically.
+                #[cfg(windows)]
+                {
+                    if path.exists() {
+                        fs::remove_file(path)?;
+                        return fs::rename(&tmp, path);
+                    }
+                }
+                let _ = fs::remove_file(&tmp);
+                Err(first_error)
+            }
+        }
+    }
+}
+
+fn tmp_path(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(".tmp");
+    PathBuf::from(name)
+}
+
+fn deserialize_net_mode<'de, D>(deserializer: D) -> Result<NetMode, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let raw = String::deserialize(deserializer)?;
+    NetMode::parse_wire(&raw).ok_or_else(|| {
+        <D::Error as serde::de::Error>::custom(format!("unknown network mode: {raw}"))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_dir(name: &str) -> PathBuf {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-tmp")
+            .join(format!("config-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn net_mode_wire_contract() {
+        assert_eq!(NetMode::Concurrent.as_wire_str(), "concurrent");
+        assert_eq!(NetMode::OnDemand.as_wire_str(), "ondemand");
+        assert_eq!(NetMode::Off.as_wire_str(), "off");
+
+        assert_eq!(NetMode::parse_wire("concurrent"), Some(NetMode::Concurrent));
+        assert_eq!(NetMode::parse_wire("OnDemand"), Some(NetMode::OnDemand));
+        assert_eq!(NetMode::parse_wire("  OFF  "), Some(NetMode::Off));
+        assert_eq!(NetMode::parse_wire("on-demand"), None);
+        assert_eq!(NetMode::parse_wire(""), None);
+
+        assert_eq!(NetMode::default(), NetMode::Concurrent);
+        assert_eq!(
+            serde_json::to_string(&NetMode::OnDemand).unwrap(),
+            "\"ondemand\""
+        );
+        assert_eq!(
+            serde_json::from_str::<NetMode>("\"Concurrent\"").unwrap(),
+            NetMode::Concurrent
+        );
+        assert_eq!(
+            serde_json::from_str::<NetMode>("\"OFF\"").unwrap(),
+            NetMode::Off
+        );
+    }
+
+    #[test]
+    fn defaults_match_contract() {
+        let cfg = ServiceConfig::default();
+        assert_eq!(cfg.mode, NetMode::Concurrent);
+        assert!(!cfg.paused_after_quit);
+        assert_eq!(cfg.start_channel, 6);
+        assert_eq!(cfg.country, "");
+        assert_eq!(cfg.peer_channel, 0);
+        assert_eq!(cfg.pin_channel, 0);
+        assert!(!cfg.peer_visits_149);
+        assert!(!cfg.fast_unlock);
+        assert!(!cfg.coex_plan);
+        assert!(!cfg.high_throughput);
+        assert!(cfg.stable_awdl_address);
+        assert!(!cfg.data_plane_accel);
+        assert!(!cfg.station_wifi6);
+        assert!(cfg.keep_windows_mac);
+        assert_eq!(cfg.windows_mac, "");
+        assert_eq!(cfg.hardware_mac, "");
+        assert_eq!(cfg.station_tap_id, None);
+        assert_eq!(cfg.manual_card, "");
+        assert_eq!(cfg.manual_model, "");
+        assert!(!cfg.quick_release_ondemand);
+        assert_eq!(cfg.idle_seconds, 90);
+        assert!(!cfg.card_off_bus);
+        assert!(!cfg.allow_unsigned_local_radio_plugins);
+        assert!(cfg.unsupported_networks.is_empty());
+    }
+
+    #[test]
+    fn missing_malformed_and_partial_files_use_defaults() {
+        let dir = test_dir("load");
+        let path = dir.join("service.json");
+
+        assert_eq!(ServiceConfig::load(&path).start_channel, 6);
+
+        fs::write(&path, "{not json").unwrap();
+        assert_eq!(ServiceConfig::load(&path).start_channel, 6);
+
+        fs::write(&path, "{}").unwrap();
+        let empty = ServiceConfig::load(&path);
+        assert_eq!(empty.mode, NetMode::Concurrent);
+        assert_eq!(empty.start_channel, 6);
+        assert_eq!(empty.idle_seconds, 90);
+        assert!(empty.stable_awdl_address);
+
+        fs::write(
+            &path,
+            r#"{
+                "mode": "ONDEMAND",
+                "startChannel": 44,
+                "stableAwdlAddress": false,
+                "idleSeconds": 15,
+                "unsupportedNetworks": {
+                    "Home": { "reason": "tkip-group", "seenUtc": "2026-01-02T03:04:05Z" }
+                }
+            }"#,
+        )
+        .unwrap();
+        let cfg = ServiceConfig::load(&path);
+        assert_eq!(cfg.mode, NetMode::OnDemand);
+        assert_eq!(cfg.start_channel, 44);
+        assert!(!cfg.stable_awdl_address);
+        assert_eq!(cfg.idle_seconds, 15);
+        assert!(cfg.keep_windows_mac);
+        assert_eq!(
+            cfg.unsupported_networks.get("Home"),
+            Some(&UnsupportedNetwork {
+                reason: "tkip-group".into(),
+                seen_utc: "2026-01-02T03:04:05Z".into(),
+            })
+        );
+    }
+
+    #[test]
+    fn save_is_camel_case_atomic_and_round_trips() {
+        let dir = test_dir("save");
+        let path = dir.join("service.json");
+
+        let mut cfg = ServiceConfig::default();
+        cfg.mode = NetMode::OnDemand;
+        cfg.country = "JP".into();
+        cfg.start_channel = 44;
+        cfg.peer_visits_149 = true;
+        cfg.stable_awdl_address = false;
+        cfg.keep_windows_mac = false;
+        cfg.idle_seconds = 120;
+        cfg.station_tap_id = Some(
+            uuid::Uuid::parse_str("12345678-1234-1234-1234-1234567890ab").unwrap(),
+        );
+        cfg.unsupported_networks.insert(
+            "Home".into(),
+            UnsupportedNetwork {
+                reason: "no-ccmp".into(),
+                seen_utc: "2026-02-03T04:05:06Z".into(),
+            },
+        );
+
+        cfg.save(&path).unwrap();
+        assert!(!tmp_path(&path).exists());
+        let raw = fs::read_to_string(&path).unwrap();
+        assert!(raw.contains("\"mode\": \"ondemand\""));
+        assert!(raw.contains("\"stableAwdlAddress\": false"));
+        assert!(raw.contains("\"keepWindowsMac\": false"));
+        assert!(raw.contains("\"startChannel\": 44"));
+        assert!(raw.contains("\"stationTapId\""));
+        assert!(raw.contains("\"unsupportedNetworks\""));
+
+        let loaded = ServiceConfig::load(&path);
+        assert_eq!(loaded.mode, NetMode::OnDemand);
+        assert_eq!(loaded.country, "JP");
+        assert_eq!(loaded.start_channel, 44);
+        assert!(loaded.peer_visits_149);
+        assert!(!loaded.stable_awdl_address);
+        assert!(!loaded.keep_windows_mac);
+        assert_eq!(loaded.idle_seconds, 120);
+        assert_eq!(loaded.station_tap_id, cfg.station_tap_id);
+        assert_eq!(
+            loaded.unsupported_networks.get("Home").unwrap().reason,
+            "no-ccmp"
+        );
+
+        // Saving over an existing file must replace it cleanly.
+        cfg.country = "TW".into();
+        cfg.idle_seconds = 15;
+        cfg.save(&path).unwrap();
+        assert!(!tmp_path(&path).exists());
+        let replaced = ServiceConfig::load(&path);
+        assert_eq!(replaced.country, "TW");
+        assert_eq!(replaced.idle_seconds, 15);
+    }
+}

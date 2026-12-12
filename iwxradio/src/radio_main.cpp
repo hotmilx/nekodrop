@@ -46,7 +46,6 @@
 #include "iwx.h"
 #include "wifi_sta.h"
 #include "pipe_server.h"
-#include "kdev.h"
 #include "radio_backend.h"
 
 #include <optional>
@@ -98,9 +97,6 @@ struct Options {
   /* Test mode: serve the pipe without touching the card, and report what the
    * client sends. Checks the radio link against awdld with no hardware. */
   bool no_card = false;
-  /* --kernel: the card runs nekodrop-wlan.sys (Windows keeps its Wi-Fi);
-   * AWDL goes through the driver's NekodropAwdl interface. */
-  bool kernel = false;
   /* --pcap FILE: every received frame, with radiotap, for Wireshark. */
   std::string pcap;
   /* --tx-window N (experimental "faster sending"): AWDL unicast frames kept in
@@ -172,7 +168,6 @@ bool parse_options(int argc, char **argv, Options &o) {
     } else if (a == "--data-rate") o.fixed_rate = parse_rate(value(), o.data_rate);
     else if (a == "--verbose") o.dev.verbose = true;
     else if (a == "--no-card") o.no_card = true;
-    else if (a == "--kernel") o.kernel = true;
     else if (a == "--pcap") o.pcap = value();
     else if (a == "--sta-config") o.sta_config = value();
     else if (a == "--retries" || a == "--capture") value();
@@ -487,8 +482,7 @@ int main(int argc, char **argv) {
       return;
     }
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
-    /* The same AWDL engine on either backend: the user-mode hardware layer,
-     * or the kernel driver's listener (--kernel). */
+    /* Run the AWDL engine on the user-mode Intel hardware backend. */
     const auto run = [&](auto &dev) {
     /* What this backend can do (radio_backend.h), instead of asking whether
      * it is IwxDevice: every call outside the core listener sits under
@@ -1185,6 +1179,7 @@ int main(int argc, char **argv) {
           continue;
         }
         if (inflight >= kTxWindow) break;
+        if (late_card && yield.visiting(now) && f.data) continue;
         if (gate_closed && f.data && f.frame.size() >= 10 &&
             std::memcmp(f.frame.data() + 4, agg.sched_peer, 6) == 0)
           continue;
@@ -1235,12 +1230,13 @@ int main(int argc, char **argv) {
       yield.idle_us = 30000000;
       yield.max_pause_us = 120000000;
     } else if (late_card) {
-      /* FM radio (BE200/BE201) PM yield switches in <1 ms without touching
-       * LINK_CONFIG: keep 20 s max pause so TCP ramps to ~6+ MB/s on cross-channel
-       * routers, and resume Wi-Fi within 1.5 s as soon as AirDrop finishes. */
-      yield.max_pause_us = 20000000;
-      yield.visit_us = 1500000;
-      yield.min_back_us = 1000000;
+      /* FM radio (BE200/BE201) buffered macro-TDMA: 4.5 s full-speed AWDL bursts
+       * (with SKIP_OVER_DTIM + buffered Windows TX) + 0.5 s Wi-Fi drain windows
+       * (< 600 ms AWDL resend window so zero in-flight AWDL frames expire) so
+       * streaming/browsing stays alive while AirDrop ramps to 6-20 MB/s. */
+      yield.max_pause_us = 4500000;
+      yield.visit_us = 500000;
+      yield.min_back_us = 500000;
       yield.idle_us = 1500000;
     }
     if (sta && yield_capable)
@@ -1361,7 +1357,11 @@ int main(int argc, char **argv) {
           TxRate rate;
           const bool unicast = !(frame[4] & 1);
           const bool data = (frame[0] & 0x0c) == 0x08;
-          if (data && unicast) awdl_unicast_data++;
+          /* Weight outgoing Windows->iPhone unicast data frames 4x on FM radios
+           * so a 2-frame /Discover or /Ask handshake triggers yield immediately
+           * even under heavy Wi-Fi traffic, while incoming /Ask does not
+           * prematurely burn the 4.5 s burst before the user clicks Accept. */
+          if (data && unicast) awdl_unicast_data += late_card ? 4 : 1;
           if (opt.coex_plan) {
             const uint64_t t = now_us();
             if (data && unicast) {
@@ -1440,6 +1440,51 @@ int main(int argc, char **argv) {
         } else if (req.type == kStaEthernet) {
           if (sta) sta->on_ethernet(req.payload.data(), req.payload.size());
         } else if (req.type == RADIO_LINK_SET_ADDRESS && req.payload.size() == 6) {
+          uint8_t prev_addr[6];
+          std::memcpy(prev_addr, dev_address, 6);
+          const bool had_addr = (prev_addr[0] | prev_addr[1] | prev_addr[2] |
+                                 prev_addr[3] | prev_addr[4] | prev_addr[5]) != 0;
+          const bool mac_changed = std::memcmp(prev_addr, req.payload.data(), 6) != 0;
+          if (had_addr && mac_changed) {
+            /* In-place AWDL MAC rotation (#231): tear down per-MAC Block Ack
+             * sessions before cycling the firmware MAC/link context (including
+             * MLD BAIDs on Ma / --bz-block-ack) and reset legacy promiscuous
+             * activity timers so no stale session or filter survives rotation. */
+            if constexpr (caps.supports_aggregate) {
+              if (agg.step != Agg::Off) {
+                if (agg.step == Agg::Agreed) {
+                  dev.agg_enable(false);
+                  dev.agg_flush();
+                }
+                if (agg.pause.paused) dev.agg_pause(false);
+                agg.pause = awdl_sched::PeerPauseState{};
+                agg.gate_since_us = 0;
+                agg.gate_kind = 0;
+                agg.step = Agg::Off;
+                agg.answered = agg.refused = agg.delba = false;
+              }
+              agg.wait.clear();
+              agg.have_dest = false;
+              agg.dest_frames = 0;
+              agg.last_peer_us = 0;
+              agg.bulk = awdl::BaTxBulk{};
+            }
+            if constexpr (caps.supports_rx_ba) {
+              for (unsigned t = 0; t < 8; t++) {
+                if (!dev.rx_ba_open(t)) continue;
+                if constexpr (std::is_same_v<Dev, IwxDevice>)
+                  dev.remove_rx_ba(t, nullptr);
+                else
+                  dev.remove_rx_ba(t);
+              }
+              rx_ba_open_us = 0;
+              last_rx_ucast_us = 0;
+              have_rx_ba_peer = false;
+              addba_pending.clear();
+              delba_pending.clear();
+              ba_owner = awdl::BaRxOwner{};
+            }
+          }
           const bool updated = dev.set_address(req.payload.data());
           update_listener();
           if constexpr (std::is_same_v<Dev, IwxDevice>) {
@@ -1452,7 +1497,26 @@ int main(int argc, char **argv) {
               break;
             }
           }
-          std::memcpy(dev_address, req.payload.data(), 6);
+          if (updated) std::memcpy(dev_address, req.payload.data(), 6);
+          if (had_addr && mac_changed && updated) {
+            /* Retire unsent (slot < 0) old-SA queued frames while preserving
+             * in-flight TX slots (slot >= 0) so `inflight` stays exact. */
+            for (auto &f : uq) {
+              if (f.tx.slot < 0 && f.frame.size() >= 16 &&
+                  std::memcmp(f.frame.data() + 10, prev_addr, 6) == 0) {
+                f.tx.abandon = true;
+              }
+            }
+            for (auto it = mcastq.begin(); it != mcastq.end();) {
+              if (it->frame.size() >= 16 &&
+                  std::memcmp(it->frame.data() + 10, prev_addr, 6) == 0) {
+                it = mcastq.erase(it);
+              } else {
+                ++it;
+              }
+            }
+            log_line("awdl: rotated local MAC; reset BA sessions and retired old-SA queued frames");
+          }
         } else if (req.type == RADIO_LINK_SET_BSSID_FILTER && req.payload.size() == 6) {
           std::lock_guard<std::mutex> l(filter_mutex);
           std::memcpy(bssid_filter, req.payload.data(), 6);
@@ -1943,7 +2007,7 @@ int main(int argc, char **argv) {
             log_line("event: wifi-unsupported " + sta->unsupported());
           log_line(std::string("event: wifi ") + sta->state_name());
         }
-        if constexpr (caps.supports_station) {
+        if constexpr (caps.supports_station) if (!sta->yielded()) {
           std::vector<uint8_t> ans;
           while (sta->take_addba(ans)) {
             TxRate r;
@@ -1964,7 +2028,8 @@ int main(int argc, char **argv) {
       }
       update_listener();
       if (pump()) busy = true;
-      if (inflight > 0 || !uq.empty() || !agg.wait.empty() || agg_queued() > 0) busy = true;
+      const bool uq_held = late_card && yield.visiting(now_us());
+      if (inflight > 0 || (!uq.empty() && !uq_held) || !agg.wait.empty() || agg_queued() > 0) busy = true;
       {
         const uint64_t t_end = now_us(), d = t_end - loop_mark;
         loop_mark = t_end;
@@ -2212,13 +2277,8 @@ int main(int argc, char **argv) {
       log_line("device stop did not complete cleanly; a PnP restart is required");
     }
     };
-    if (opt.kernel) {
-      KernelDevice kdev(log_line);
-      run(kdev);
-    } else {
-      IwxDevice idev(log_line);
-      run(idev);
-    }
+    IwxDevice idev(log_line);
+    run(idev);
     g_stop = true;
   });
 

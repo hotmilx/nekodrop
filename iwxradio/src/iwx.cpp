@@ -397,10 +397,8 @@ bool IwxDevice::alloc_rings(std::string &error) {
       _log("rx: keeping 4 KiB DMA buffers (insufficient 2-page contiguous runs)");
     }
   }
-#ifndef NEKO_KERNEL
   if (!_dma.reserve_runs(need))
     _log("DMA: not enough free runs to reserve all rings and firmware sections");
-#endif
 
   _ctxt_info = _dma.alloc(std::max(sizeof(iwx_context_info), sizeof(iwx_context_info_gen3)), 4096);
   /* Receive: free list, used list, status word, 512 buffers (4 KiB default, 8 KiB with --he80). */

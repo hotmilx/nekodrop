@@ -1,0 +1,55 @@
+
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.8.34330.188
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "NekoDrop.Contracts", "app\NekoDrop.Contracts\NekoDrop.Contracts.csproj", "{B4C56D24-7D1E-4337-9B2E-12F6A8C10001}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "NekoDrop.Core", "app\NekoDrop.Core\NekoDrop.Core.csproj", "{B4C56D24-7D1E-4337-9B2E-12F6A8C10005}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "NekoDrop.Service", "app\service\NekoDrop.Service.csproj", "{B4C56D24-7D1E-4337-9B2E-12F6A8C10002}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "NekoDrop", "app\client\NekoDrop.csproj", "{B4C56D24-7D1E-4337-9B2E-12F6A8C10003}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "FlClashLink", "app\flclash-link\FlClashLink.csproj", "{B4C56D24-7D1E-4337-9B2E-12F6A8C10004}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "NekoDrop.PluginSdk", "sdk\plugin-dotnet\NekoDrop.PluginSdk\NekoDrop.PluginSdk.csproj", "{B4C56D24-7D1E-4337-9B2E-12F6A8C10006}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "NekoDrop.PluginSdk.Tests", "sdk\plugin-dotnet\NekoDrop.PluginSdk.Tests\NekoDrop.PluginSdk.Tests.csproj", "{B4C56D24-7D1E-4337-9B2E-12F6A8C10007}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{B4C56D24-7D1E-4337-9B2E-12F6A8C10001}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{B4C56D24-7D1E-4337-9B2E-12F6A8C10001}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{B4C56D24-7D1E-4337-9B2E-12F6A8C10001}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{B4C56D24-7D1E-4337-9B2E-12F6A8C10001}.Release|Any CPU.Build.0 = Release|Any CPU
+		{B4C56D24-7D1E-4337-9B2E-12F6A8C10005}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{B4C56D24-7D1E-4337-9B2E-12F6A8C10005}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{B4C56D24-7D1E-4337-9B2E-12F6A8C10005}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{B4C56D24-7D1E-4337-9B2E-12F6A8C10005}.Release|Any CPU.Build.0 = Release|Any CPU
+		{B4C56D24-7D1E-4337-9B2E-12F6A8C10002}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{B4C56D24-7D1E-4337-9B2E-12F6A8C10002}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{B4C56D24-7D1E-4337-9B2E-12F6A8C10002}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{B4C56D24-7D1E-4337-9B2E-12F6A8C10002}.Release|Any CPU.Build.0 = Release|Any CPU
+		{B4C56D24-7D1E-4337-9B2E-12F6A8C10003}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{B4C56D24-7D1E-4337-9B2E-12F6A8C10003}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{B4C56D24-7D1E-4337-9B2E-12F6A8C10003}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{B4C56D24-7D1E-4337-9B2E-12F6A8C10003}.Release|Any CPU.Build.0 = Release|Any CPU
+		{B4C56D24-7D1E-4337-9B2E-12F6A8C10004}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{B4C56D24-7D1E-4337-9B2E-12F6A8C10004}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{B4C56D24-7D1E-4337-9B2E-12F6A8C10004}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{B4C56D24-7D1E-4337-9B2E-12F6A8C10004}.Release|Any CPU.Build.0 = Release|Any CPU
+		{B4C56D24-7D1E-4337-9B2E-12F6A8C10006}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{B4C56D24-7D1E-4337-9B2E-12F6A8C10006}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{B4C56D24-7D1E-4337-9B2E-12F6A8C10006}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{B4C56D24-7D1E-4337-9B2E-12F6A8C10006}.Release|Any CPU.Build.0 = Release|Any CPU
+		{B4C56D24-7D1E-4337-9B2E-12F6A8C10007}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{B4C56D24-7D1E-4337-9B2E-12F6A8C10007}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{B4C56D24-7D1E-4337-9B2E-12F6A8C10007}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{B4C56D24-7D1E-4337-9B2E-12F6A8C10007}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+EndGlobal

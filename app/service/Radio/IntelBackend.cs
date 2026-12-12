@@ -14,21 +14,18 @@ public sealed class IntelBackend : IVendorBackend
     public IReadOnlyList<string> BuildArgs(IChipModule chip, RadioStart s)
     {
         var args = new List<string> { s.Channel.ToString(), "--width", s.Width.ToString() };
-        if (s.Kernel) args.Add("--kernel");
         if (!string.IsNullOrEmpty(s.Country)) args.AddRange(["--country", s.Country]);
         if (s.StaConf is not null) args.AddRange(["--sta-config", s.StaConf]);
         var caps = s.Profile.Capabilities;
         var supported = chip.Supported(s.Profile);
-        if (!s.Kernel && caps.SupportsFastSend) args.AddRange(["--tx-window", "64"]);
-        if (s.Aggregate && !s.Kernel && caps.SupportsAggregate) args.Add("--aggregate");
-        // The firmware scan, the station the plan names and the firmware's Wi-Fi/Bluetooth
-        // arbitration are the user-mode radio's; nekodrop-wlan.sys keeps its own.
-        if (s.FastUnlock && !s.Kernel && supported.HasFlag(RadioOptions.FastUnlock)) args.Add("--fast-unlock");
-        if (s.CoexPlan && !s.Kernel && supported.HasFlag(RadioOptions.CoexPlan)) args.Add("--coex-plan");
-        if (s.BtCoexBalanced && !s.Kernel) args.AddRange(["--bt-coex", "1"]);
-        if (s.HighThroughput && !s.Kernel && supported.HasFlag(RadioOptions.HighThroughput)) args.Add("--he80");
-        if (!s.Kernel && s.Profile.DeviceId == "272B") args.Add("--bz-block-ack");
-        if (!s.Kernel) args.AddRange(chip.ChipArgs(s));
+        if (caps.SupportsFastSend) args.AddRange(["--tx-window", "64"]);
+        if (s.Aggregate && caps.SupportsAggregate) args.Add("--aggregate");
+        if (s.FastUnlock && supported.HasFlag(RadioOptions.FastUnlock)) args.Add("--fast-unlock");
+        if (s.CoexPlan && supported.HasFlag(RadioOptions.CoexPlan)) args.Add("--coex-plan");
+        if (s.BtCoexBalanced) args.AddRange(["--bt-coex", "1"]);
+        if (s.HighThroughput && supported.HasFlag(RadioOptions.HighThroughput)) args.Add("--he80");
+        if (s.Profile.DeviceId == "272B") args.Add("--bz-block-ack");
+        args.AddRange(chip.ChipArgs(s));
         return args;
     }
 }
@@ -56,7 +53,7 @@ public sealed class IwxChip : IChipModule
 
     /// <summary>AX201 SoF/HR2 (docs/AX201-SOF.md): channel 149 at 20 MHz, without HE80.</summary>
     public RadioStart Adapt(RadioStart s) =>
-        s.Ax201SofNarrow149 && CardCatalog.IsAx201SofHr(s.Profile) && !s.Kernel && s.Channel == 149
+        s.Ax201SofNarrow149 && CardCatalog.IsAx201SofHr(s.Profile) && s.Channel == 149
             ? s with { Width = 20, HighThroughput = false, AwdlHe80Off = true }
             : s;
 

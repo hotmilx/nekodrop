@@ -308,7 +308,7 @@ function Test-NekoDropFirewallProgram([string]$program, [string]$installDir) {
   $expanded = [Environment]::ExpandEnvironmentVariables($program.Trim().Trim('"')).Replace('/', '\')
   $root = [Environment]::ExpandEnvironmentVariables($installDir.Trim().Trim('"')).Replace('/', '\').TrimEnd('\')
   if ($root.Length -le 3) { return $false }
-  foreach ($rel in 'python\python.exe', 'NekoDrop.exe', 'awdld.exe', 'NekoDropService.exe') {
+  foreach ($rel in 'nekodrop-airdrop.exe', 'python\python.exe', 'NekoDrop.exe', 'awdld.exe', 'NekoDropService.exe') {
     if ($expanded.Equals("$root\$rel", [StringComparison]::OrdinalIgnoreCase)) { return $true }
   }
   return $false
@@ -610,6 +610,7 @@ if ($SelfTest) {
   $fwTarget = 'C:\Program Files\nekodrop'
   if (-not (Test-NekoDropFirewallProgram 'C:\Program Files\nekodrop\python\python.exe' $fwTarget)) { $fail += 'exact python.exe path not matched' }
   if (-not (Test-NekoDropFirewallProgram '%ProgramFiles%\nekodrop\python\python.exe' ($env:ProgramFiles + '\nekodrop'))) { $fail += 'expanded ProgramFiles path not matched' }
+  if (-not (Test-NekoDropFirewallProgram 'C:\Program Files\nekodrop\nekodrop-airdrop.exe' $fwTarget)) { $fail += 'AirDrop engine path not matched' }
   if (Test-NekoDropFirewallProgram 'C:\Python312\python.exe' $fwTarget) { $fail += 'unrelated python.exe matched' }
   if (Test-NekoDropFirewallProgram 'Any' $fwTarget) { $fail += 'Any program filter matched' }
   $fwSample = @(
@@ -807,7 +808,7 @@ function Stop-FromTarget {
   $root = [IO.Path]::GetFullPath($Target).TrimEnd('\') + '\'
   # Never by path under a drive root or a folder that is not nekodrop's.
   $byPath = $root.Length -gt 4 -and ((Test-Path (Join-Path $root 'NekoDropService.exe')) -or (Test-Path (Join-Path $root 'python\python.exe')))
-  $ours = @(Get-Process nekodrop, nekodrop-radio, nekodrop-radio-rtl, nekodrop-radio-rtw89, nekodrop-radio-mt, nekodrop-radio-mtk, awdld, NekoDropService -ErrorAction SilentlyContinue) +
+  $ours = @(Get-Process nekodrop, nekodrop-airdrop, nekodrop-radio, nekodrop-radio-rtl, nekodrop-radio-rtw89, nekodrop-radio-mt, nekodrop-radio-mtk, awdld, NekoDropService -ErrorAction SilentlyContinue) +
           @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
               try { $byPath -and $_.Path -and $_.Path.StartsWith($root, [StringComparison]::OrdinalIgnoreCase) } catch { $false } })
   # Processes started from elsewhere that name the folder on their command
@@ -920,6 +921,18 @@ Step "copy to $Target" {
       if (-not (Test-Path -LiteralPath (Join-Path $Source "python\$unused"))) {
         Remove-Item (Join-Path $dstPy $unused) -Force -ErrorAction SilentlyContinue
       }
+    }
+  }
+  # Upgrades from the Python AirDrop engine (before nekodrop-airdrop.exe): its
+  # scripts and the Bluetooth beacon script it started are left over.
+  if ((Test-Path -LiteralPath (Join-Path $Source 'nekodrop-airdrop.exe')) -and
+      -not (Test-Path -LiteralPath (Join-Path $Source 'airdrop'))) {
+    $oldEngine = Join-Path $Target 'airdrop'
+    if (Test-Path -LiteralPath $oldEngine) { Remove-Item -LiteralPath $oldEngine -Recurse -Force -ErrorAction SilentlyContinue }
+    $oldScripts = Join-Path $Target 'scripts'
+    Remove-Item -LiteralPath (Join-Path $oldScripts 'airdrop-beacon.ps1') -Force -ErrorAction SilentlyContinue
+    if ((Test-Path -LiteralPath $oldScripts) -and -not (Get-ChildItem -LiteralPath $oldScripts -Force -ErrorAction SilentlyContinue)) {
+      Remove-Item -LiteralPath $oldScripts -Force -ErrorAction SilentlyContinue
     }
   }
   # Upgrades from single-file builds: remove stale .NET self-extract caches left by earlier versions.
@@ -1075,9 +1088,12 @@ Step 'firewall: AirDrop (link-local), Android Share, LocalSend, Quick Share, Hua
   # Three separated ranges so a 100-port Hyper-V/WinNAT excluded block (#30) cannot cover all of them.
   New-NetFirewallRule @common -DisplayName 'nekodrop AirDrop receiver' -Protocol TCP -LocalPort '8771-8779', '18771-18779', '28771-28779' | Out-Null
   New-NetFirewallRule @common -DisplayName 'nekodrop AirDrop discovery' -Protocol UDP -LocalPort 5353 | Out-Null
-  $pyExe = Join-Path $Target 'python\python.exe'
-  if (Test-Path -LiteralPath $pyExe) {
-    New-NetFirewallRule -Group $FirewallGroup -DisplayName 'nekodrop AirDrop engine' -Direction Inbound -Action Allow -Profile Any -Program $pyExe -RemoteAddress 'fe80::/64', 'LocalSubnet' | Out-Null
+  # The AirDrop engine by program as well as by port (#277): nekodrop-airdrop.exe
+  # now, python.exe for an install that still carries the Python engine.
+  foreach ($engineExe in (Join-Path $Target 'nekodrop-airdrop.exe'), (Join-Path $Target 'python\python.exe')) {
+    if (Test-Path -LiteralPath $engineExe) {
+      New-NetFirewallRule -Group $FirewallGroup -DisplayName 'nekodrop AirDrop engine' -Direction Inbound -Action Allow -Profile Any -Program $engineExe -RemoteAddress 'fe80::/64', 'LocalSubnet' | Out-Null
+    }
   }
   $lan = @{ Group = $FirewallGroup; Direction = 'Inbound'; Action = 'Allow'; Profile = 'Any'; RemoteAddress = 'LocalSubnet' }
   New-NetFirewallRule @lan -DisplayName 'nekodrop Android Share' -Protocol TCP -LocalPort '38771-38779' | Out-Null

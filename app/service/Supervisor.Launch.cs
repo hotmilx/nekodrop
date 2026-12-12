@@ -98,9 +98,7 @@ public sealed partial class Supervisor
             string? staConf = null;
             Guid? stationTapId = null;
             Wlan.Network? stationNet = null;
-            var kernel = KernelDriver;
-            lock (_lock) _windowsOwnsStation = kernel;
-            if (!kernel && EffectiveMode() == NetMode.Concurrent)
+            if (EffectiveMode() == NetMode.Concurrent)
             {
                 var why = "";
                 var card = Card.Find();
@@ -219,15 +217,12 @@ public sealed partial class Supervisor
                     lock (_lock) _wifi = notConnected ? "" : "unsupported: " + why;
                 }
             }
-            // With nekodrop-wlan.sys the card stays where it is: Windows runs
-            // the station, the radio only drives AWDL through the driver.
             // Stop may have run meanwhile: never take the card or start a radio for it (Codex review #10).
             if (!_wanted || gen != Volatile.Read(ref _launchGen)) return false;
             lock (_lock) _vendorDriverReturned = false;
-            if (!kernel) TakeCard();
-            else if (Card.Find() is { } kc) { _profile = kc.Profile; _caps = kc.Profile.Capabilities; _takenCard = kc; }
+            TakeCard();
             if (!_wanted || gen != Volatile.Read(ref _launchGen)) return false;
-            if (!kernel && EffectiveMode() == NetMode.Concurrent) EnsureTapMac();
+            if (EffectiveMode() == NetMode.Concurrent) EnsureTapMac();
             if (ReleaseStationTap(keep: stationTapId) is { Length: > 0 } tapError)
                 Say("Wi-Fi: could not release the previous TAP address: " + tapError);
             CardCatalog.RadioLaunch launch;
@@ -245,7 +240,7 @@ public sealed partial class Supervisor
                 _rxAwdl = 0;
                 _rxToUs = 0;
                 _connectedAt = DateTime.MaxValue;
-                launch = CardCatalog.BuildRadioLaunch(_profile, channel, kernel, _cfg.Country, staConf, true, _cfg.FastUnlock,
+                launch = CardCatalog.BuildRadioLaunch(_profile, channel, _cfg.Country, staConf, true, _cfg.FastUnlock,
                     _cfg.CoexPlan, btCoexBalanced: true, highThroughput: _cfg.HighThroughput,
                     ax201SofChannel149Test20MHz: _cfg.Ax201SofChannel149Test20MHz ?? true);
                 _runningStation = stationNet;
@@ -256,7 +251,7 @@ public sealed partial class Supervisor
                 }
                 _runningJoinOrigin = ReferenceEquals(stationNet, _net) ? _joinOrigin : JoinOrigin.Inherited;
                 _runningUserChose = _userChose;
-                radio = _radio = Spawn(Path.Combine(_root, "radio", launch.ExeName), launch.Args, line => OnRadioLine(line, gen));
+                radio = _radio = Spawn(launch.ExePath ?? Path.Combine(_root, "radio", launch.ExeName), launch.Args, line => OnRadioLine(line, gen));
                 if (channel == requestedChannel) commitChannelMove?.Invoke();
             }
             lock (_lock)
@@ -365,6 +360,11 @@ public sealed partial class Supervisor
             if (AwdldTakesFixedAddress(exe)) args = [.. args, "-a", StableAwdlMac()];
             else Say("awdld does not take -a (built from source?): the AWDL address changes every run");
         }
+        if (!_caps.SupportsHotMacRotation)
+        {
+            if (AwdldTakesNoRotation(exe)) args = [.. args, "-R"];
+            else Say("awdld does not take -R (built from source?): hot MAC rotation cannot be disabled");
+        }
         _awdldRxData = -1;
         _awdldUnicastRx = -1;
         var awdld = Spawn(exe, args, OnAwdldLine);
@@ -454,6 +454,43 @@ public sealed partial class Supervisor
             return takes;
         }
     }
+    static bool? _awdldTakesNoRotation;
+    static readonly object _noRotationProbeLock = new();
+    static bool AwdldTakesNoRotation(string exe)
+    {
+        lock (_noRotationProbeLock)
+        {
+            if (_awdldTakesNoRotation is { } known) return known;
+            bool takes = true;
+            try
+            {
+                var info = new ProcessStartInfo(exe, "-R -Z")
+                {
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                };
+                using var probe = Process.Start(info);
+                if (probe is not null)
+                {
+                    var err = probe.StandardError.ReadToEndAsync();
+                    var outp = probe.StandardOutput.ReadToEndAsync();
+                    if (!probe.WaitForExit(2000))
+                    {
+                        try { probe.Kill(true); } catch (Exception) { }
+                    }
+                    string said = err.GetAwaiter().GetResult() + outp.GetAwaiter().GetResult();
+                    /* -Z is a deliberately unknown option, so every awdld prints
+                     * "option -- Z"; only "option -- R" says the flag is missing. */
+                    takes = !said.Contains("option -- R", StringComparison.Ordinal);
+                }
+            }
+            catch (Exception) { }
+            _awdldTakesNoRotation = takes;
+            return takes;
+        }
+    }
     static bool? _awdldTakesHighThroughput;
 
     void TakeCard()
@@ -466,6 +503,7 @@ public sealed partial class Supervisor
         _profile = card.Profile;
         _cardLabel = $"{card.Profile.VendorName} {card.Profile.FamilyName}";
         _caps = card.Profile.Capabilities;
+        if (card.Profile.Bus == CardCatalog.UsbBus && string.IsNullOrEmpty(card.Profile.ProxyInfName)) return;
         if (card.Started && Card.TakenByOurProxy(card)) return;
         // Only the vendor's INF is the one to give the card back to, never the proxy's (issue #12).
         // Not checked against the vendor's provider names: OEM repackages of

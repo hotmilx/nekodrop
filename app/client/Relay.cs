@@ -57,13 +57,6 @@ public sealed record RelayEnd(string Protocol, string Key, string Name)
     };
 }
 
-/// <summary>A relay rule as stored in Settings.RelayRules (two RelayEnd.Serialize strings).</summary>
-public sealed class RelayRuleData
-{
-    public string From { get; set; } = "";
-    public string To { get; set; } = "";
-}
-
 /// <summary>"Files from From go on to To."</summary>
 public sealed record RelayRule(RelayEnd From, RelayEnd To)
 {

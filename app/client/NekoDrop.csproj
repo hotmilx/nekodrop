@@ -9,7 +9,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>nekodrop</AssemblyName>
     <RootNamespace>NekoDrop</RootNamespace>
-    <Version>2.9.8</Version>
+    <Version>3.0.1</Version>
     <Product>nekodrop</Product>
     <Description>nekodrop: AirDrop for Windows</Description>
     <ApplicationManifest>app.manifest</ApplicationManifest>
@@ -20,19 +20,14 @@
     <SatelliteResourceLanguages>zh-Hans;zh-Hant;en;fr;es;ko;ja;ru;uk</SatelliteResourceLanguages>
   </PropertyGroup>
   <ItemGroup>
-    <EmbeddedResource Include="Locales/*.json" WithCulture="false" LogicalName="NekoDrop.Locales.%(Filename)%(Extension)" />
-    <!-- nekodrop's own modules, in the same plugin.json format as third-party ones (docs/MODULE-GUIDE.md) -->
-    <EmbeddedResource Include="modules/**/plugin.json" WithCulture="false" LogicalName="NekoDrop.Modules.%(RecursiveDir)%(Filename)%(Extension)" />
+    <ProjectReference Include="../NekoDrop.Contracts/NekoDrop.Contracts.csproj" />
+    <ProjectReference Include="../NekoDrop.Core/NekoDrop.Core.csproj" />
     <EmbeddedResource Include="Themes/*.nekotheme" WithCulture="false" LogicalName="NekoDrop.Themes.%(Filename)%(Extension)" />
     <EmbeddedResource Include="Themes/*.styles.xaml" WithCulture="false" LogicalName="NekoDrop.Themes.%(Filename)%(Extension)" />
     <EmbeddedResource Include="../assets/cat-mark.svg" WithCulture="false" LogicalName="NekoDrop.Assets.cat-mark.svg" />
     <EmbeddedResource Include="../assets/tray-background.png;../assets/tray-waiting.png;../assets/tray-receiving.png" WithCulture="false" LogicalName="NekoDrop.Assets.%(Filename)%(Extension)" />
     <PackageReference Include="CoreJ2K" Version="2.4.2.112" />
     <PackageReference Include="CoreJ2K.Windows" Version="2.4.2.112" />
-    <PackageReference Include="Google.Protobuf" Version="3.36.2" />
-    <PackageReference Include="IPNetwork2" Version="2.6.618" />
-    <PackageReference Include="KcpSharp" Version="0.8.8" />
-    <PackageReference Include="Makaretu.Dns.Multicast" Version="0.27.0" />
     <PackageReference Include="QRCoder" Version="1.9.0" />
     <Using Remove="System.Windows.Forms" />
     <Using Remove="System.Drawing" />

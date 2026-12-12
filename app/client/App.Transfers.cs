@@ -347,7 +347,7 @@ public sealed partial class App
         return files.Count <= 1 ? first : L.F("send.summary", first, files.Count, files.Count - 1);
     }
 
-    void RecordOutgoing(IReadOnlyList<string> files, string peer, string status, string detail)
+    internal void RecordOutgoing(IReadOnlyList<string> files, string peer, string status, string detail)
     {
         if (files.Count > 0 && files.All(SendRules.IsSendableUrl))
             AddHistoryBatch(TransferHistory.SentLinks(files, peer, status, detail));

@@ -20,7 +20,8 @@ public sealed partial class App
         var needsMtaRelay = _relayTo.Values.Any(r => r.Protocol == RelayEnd.Mta);
         Protocols.SetRadioYield(RelayEnd.Mta, _airDropActive.Count > 0 && !needsMtaRelay);
         Protocols.SetRadioYield(QuickShareEngine.Protocol, _airDropActive.Count > 0);
-        foreach (var module in Plugins.Engines.Where(e => e.Manifest.Has(PluginPermissions.Bluetooth)))
+        foreach (var module in Plugins.Engines.Where(e =>
+                     e.Manifest.Has(PluginPermissions.Bluetooth) || e.Manifest.HasCapability(PluginCapabilities.RadioYield)))
             Protocols.SetRadioYield(module.Protocol, _airDropActive.Count > 0);
     }
 

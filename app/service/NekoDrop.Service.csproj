@@ -5,7 +5,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>NekoDropService</AssemblyName>
     <RootNamespace>NekoDrop.Service</RootNamespace>
-    <Version>2.9.8</Version>
+    <Version>3.0.1</Version>
     <Product>nekodrop</Product>
     <Description>nekodrop: AirDrop on the built-in Intel Wi-Fi card (service)</Description>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
@@ -16,6 +16,8 @@
     <SatelliteResourceLanguages>zh-Hans;zh-Hant;en;fr;es;ko;ja;ru;uk</SatelliteResourceLanguages>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="../NekoDrop.Contracts/NekoDrop.Contracts.csproj" />
+    <Using Include="NekoDrop.Contracts" />
     <!-- Align shared WindowsDesktop assemblies (ProtectedData, EventLog) with the client when sharing one runtime directory. -->
     <FrameworkReference Include="Microsoft.WindowsDesktop.App" />
     <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="8.0.1" />

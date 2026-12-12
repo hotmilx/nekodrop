@@ -831,7 +831,7 @@ public partial class SettingsWindow
                 ? pick.FileName
                 : StoreCatalog.Pack(Path.GetDirectoryName(pick.FileName)!, outFolder);
             var m = PluginInstaller.ReadManifest(package);
-            if (m.Api < PluginManifest.CurrentApi) { ShowOnlineMessage(L.F("store.submit.needApi", PluginManifest.CurrentApi)); return; }
+            if (m.Api < PluginManifest.MinStoreApi) { ShowOnlineMessage(L.F("store.submit.needApi", PluginManifest.MinStoreApi)); return; }
             var sha = PluginInstaller.Sha256(package);
             // GitHub takes .zip attachments, not .nekoplugin.
             Directory.CreateDirectory(outFolder);

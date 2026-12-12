@@ -6,6 +6,53 @@
 
 ---
 
+## v3.0.1 (Preview / 预览版)
+
+> 应用内更新会推送这个版本。从 v2.9.8 或 v3.0.0-alpha 直接升级，设置、接收目录和 AirDrop 身份都会保留。 / The in-app updater offers this build. It upgrades v2.9.8 and v3.0.0-alpha in place and keeps settings, the receive folder and the AirDrop identity.
+
+- **原生 Rust AirDrop 引擎转为预览版**：v3.0.0-alpha 的新引擎（传输提速约 30%）随应用内更新推送给预览通道。 / **The native Rust AirDrop engine moves to Preview**: the v3.0.0-alpha engine (about 30% faster transfers) now reaches the preview channel through the in-app updater.
+- **「保持原格式」时，iPhone 直接发 HEIC 和 HEVC 原片**（[#444](https://github.com/zheznanohana/nekodrop/pull/444)）。接收端改为声明 Apple 的媒体能力 v3，iOS 不再先把照片转成 JPEG、视频转成 H.264。大视频准备时间放宽到 120 秒；对方在开始上传前断开时，界面立刻显示失败，不用等满两分钟。 / **With "keep original format", iPhones send HEIC and HEVC as they are** (#444): the receiver advertises Apple's media capabilities v3, so iOS no longer converts photos to JPEG and videos to H.264 first. Large videos get 120 s to prepare, and a sender that leaves before uploading shows as failed at once.
+- **接收时暂停后台搜索，连不上的设备逐步放慢探测**（[#446](https://github.com/zheznanohana/nekodrop/pull/446)）。接收文件期间不再发 /Discover 抢占 AWDL 信道；对没有应答的设备按 2、8、20、60 秒退避，对方换地址或端口、蓝牙重新唤醒后立即恢复。awdld 在接收突发时也会公平地回 ACK。 / **Background discovery pauses while receiving, and silent peers are probed less often** (#446): no /Discover competes with an upload for the AWDL channel, unanswered peers back off at 2, 8, 20 and 60 s, and a new address or port or a Bluetooth wake resets that. awdld also keeps ACKs fair during receive bursts.
+- **修复 iOS 26/27 的 Apple N1 单播黑洞**（[#440](https://github.com/zheznanohana/nekodrop/pull/440)，[#231](https://github.com/zheznanohana/nekodrop/issues/231)）。awdld 能察觉并自行恢复；网卡在同一个接口上换 MAC 时，AirDrop 原地换用新地址并重新广播，接收端口和进行中的连接都保留，正在进行的搜索和发送会在新地址上重试。 / **Fixed the Apple N1 unicast black hole on iOS 26/27** (#440, #231): awdld detects and recovers from it, and when the adapter rotates its MAC on the same interface, AirDrop switches to the new address in place, re-announces it, keeps the receive port and open connections, and retries discovery and sends on the new address.
+- **MediaTek 多设备 AWDL**（[#445](https://github.com/zheznanohana/nekodrop/pull/445)）：mtkradio 按设备分别记录序号和块确认状态，ADDBA 应答受控，接收卡住时自适应恢复。 / **MediaTek multi-peer AWDL** (#445): mtkradio keeps sequence and block-ack state per peer, gates ADDBA responses and recovers adaptively from receive stalls.
+- **Intel BE200 缓冲式宏 TDMA**（[#439](https://github.com/zheznanohana/nekodrop/pull/439)）：跨信道 AirDrop 最高 25.8 MB/s，Wi-Fi 不掉线；修复 `_staq` / ADDBA 卡住。 / **Intel BE200 buffered macro-TDMA** (#439): up to 25.8 MB/s cross-channel AirDrop without dropping Wi-Fi, and fixes for `_staq` / ADDBA stalls.
+
+**贡献者 / Contributors**
+
+- [@eitelkeit0708](https://github.com/eitelkeit0708)：#440、#444、#445、#446。
+- [@Anira-Dev](https://github.com/Anira-Dev)：#439。
+- [@zheznanohana](https://github.com/zheznanohana)：合并到重构后的分支，并把引擎部分移植到 Rust AirDrop 引擎。 / Merged them onto the refactored branch and ported the engine changes to the Rust AirDrop engine.
+- [@Futaoj](https://github.com/Futaoj)：v3 的后端重构（见 v3.0.0-alpha）。 / The v3 backend refactor (see v3.0.0-alpha).
+
+## v3.0.0-alpha (Alpha / 测试版)
+
+> **特殊测试版**：应用内更新不会推送这个版本，需要手动下载安装。直接覆盖安装 v2.9.8 即可升级，设置、接收目录和 AirDrop 身份（iPhone 上看到的还是同一台电脑）都会保留。 / **Special test build**: the in-app updater does not offer it; download and install it by hand. Installing over v2.9.8 upgrades in place and keeps settings, the receive folder and the AirDrop identity, so iPhones still see the same PC.
+
+**AirDrop 引擎改为原生 Rust**（@zheznanohana） / **Native Rust AirDrop engine** (@zheznanohana)
+
+- **AirDrop 传输提速约 30%。** 同一个 846 MB 文件、同一台 iPhone 实测：旧引擎（12/2）57.3 MB/s，新引擎 74.6 MB/s；当天另一次 68.8 MB/s，约快 20%。比旧版最快的一次（66.7 MB/s）快约 12%。引擎从内置 Python 换成原生程序 `nekodrop-airdrop.exe`：启动更快，传输时占用的内存和 CPU 更少；蓝牙唤醒在引擎内直接完成，不再另外启动 PowerShell。 / **AirDrop transfers about 30% faster.** The same 846 MB file to the same iPhone went from 57.3 MB/s on the old engine to 74.6 MB/s (another run that day: 68.8 MB/s, about 20% faster), about 12% above the old engine's best run (66.7 MB/s). The engine moves from the bundled Python to the native `nekodrop-airdrop.exe`: it starts faster and uses less memory and CPU while transferring, and the Bluetooth wake beacon runs inside the engine instead of a separate PowerShell process.
+- **v2.9.8 的 AirDrop 功能全部保留**：仅限联系人、链接收发、Live Photo、保留原始时间戳、「保持原格式」、备用端口、发图片带缩略图（[#436](https://github.com/zheznanohana/nekodrop/pull/436)）、网卡失效后自动退避恢复（[#431](https://github.com/zheznanohana/nekodrop/issues/431)），以及 iPhone 唤醒后第一次连接被断开时的快速重试。 / **Every v2.9.8 AirDrop feature is kept**: Contacts Only, sending and receiving links, Live Photos, original timestamps, original media format, spare ports, image thumbnails (#436), backing off and recovering when the adapter stops working (#431), and the quick retry when an iPhone drops the first connection after waking.
+- **升级时清理旧的 Python 引擎文件**，Windows 防火墙改为放行新引擎（[#277](https://github.com/zheznanohana/nekodrop/issues/277) 的阻止规则清理也覆盖它）。Quick Share、华为分享和插件仍使用内置 Python。 / **Upgrades remove the old Python engine files**, and Windows Firewall allows the new engine (the #277 block-rule cleanup covers it too). Quick Share, Huawei Share and plugins still use the bundled Python.
+- 新增本地测试：`scripts\test-airdrop-loopback.py`（两个引擎在本机互传文件、缩略图和链接）和 `scripts\ci-local.ps1`（在自己的 Windows 上跑一遍 CI 的检查）。 / New local tests: `scripts\test-airdrop-loopback.py` (two engines exchange files, a thumbnail and a link on this PC) and `scripts\ci-local.ps1` (the CI checks on your own Windows machine).
+
+**后端重构**（@Futaoj） / **Backend refactor** (@Futaoj)
+
+- **拆出无界面核心**：新增 `NekoDrop.Core`（不依赖界面的业务核心）与 `NekoDrop.Contracts`（契约库），服务的 Supervisor 拆分为多个模块。 / **Headless core**: added `NekoDrop.Core` (business logic with no UI dependency) and `NekoDrop.Contracts`, and split the service's Supervisor into modules.
+- **插件协议**：NPP-Radio v1（无线后端插件）与 NPP-User v3（用户态插件）规范，附 JSON Schema 和 Python / .NET SDK。 / **Plugin protocols**: NPP-Radio v1 (radio backends) and NPP-User v3 (user plugins), with JSON Schemas and Python / .NET SDKs.
+- **网卡层**：各款网卡后端共用的 C++ 库 `radiocommon`，每款网卡一份 `radio.json` 描述；RTL8832CU（USB）的 WinUSB 驱动包。 / **Radios**: the shared C++ library `radiocommon` with a `radio.json` manifest per card, and the WinUSB driver package for the RTL8832CU (USB).
+- **Rust 后端工作区**：Clash 出站联动改由原生 `nekodrop-flclash-link.exe` 负责（支持 FlClash、Clash Verge Rev 与独立 Clash）；随安装包附带诊断工具 `nekodrop-cli.exe` 和实验性的 Rust 服务 `nekodrop-service-rs.exe`（目前只在构建时自检，实际运行的服务仍是 `NekoDropService.exe`）。 / **Rust backend workspace**: Clash egress handling moves to the native `nekodrop-flclash-link.exe` (FlClash, Clash Verge Rev and standalone Clash); the installer also carries the diagnostic tool `nekodrop-cli.exe` and the experimental Rust service `nekodrop-service-rs.exe` (self-tested at build time only; the running service is still `NekoDropService.exe`).
+- 移除旧的实验性内核驱动路径。 / Removed the old experimental kernel driver path.
+
+**贡献者 / Contributors**
+
+- [@Futaoj](https://github.com/Futaoj)：后端重构、插件协议与 SDK、`radiocommon` 网卡库、Rust 后端工作区与 `nekodrop-flclash-link`。 / Backend refactor, plugin protocols and SDKs, the `radiocommon` radio library, the Rust backend workspace and `nekodrop-flclash-link`.
+- [@zheznanohana](https://github.com/zheznanohana)：原生 Rust AirDrop 引擎、从 v2.9.8 的升级迁移、实测与发布。 / The native Rust AirDrop engine, the upgrade path from v2.9.8, testing and the release.
+
+## v2.9.9 (Alpha / 测试版)
+
+- **后端微内核与双插件协议架构重构（跟进主线 v2.9.8）**：移除旧内核驱动路径，抽离 `NekoDrop.Contracts` 契约库与无头核心 `NekoDrop.Core`，实现 `NPP-Radio v1` 无线电插件宿主与 `NPP-User v3` 用户态插件协议（提供 JSON Schema 及 Python / .NET / Rust SDK），并统一共享 C++ 无线电基础库 `radiocommon`。 / Backend microkernel and dual plugin protocol refactor (synced with main v2.9.8): removed legacy kernel driver paths, extracted `NekoDrop.Contracts` and headless `NekoDrop.Core`, implemented the `NPP-Radio v1` radio plugin host and `NPP-User v3` user plugin protocol (with JSON Schemas and Python / .NET / Rust SDKs), and consolidated the shared C++ `radiocommon` library.
+- **融合 Rust 后端工作区并打包发布**：正式使用原生 Rust 版 `nekodrop-flclash-link.exe` 替换原 C# Clash 出站联动进程（完整支持 `--enable`/`--disable`/`--stop` 生命周期、FlClash / Clash Verge Rev / Standalone 自动发现与租约回滚）；随安装包一并集成诊断与清单校验工具 `nekodrop-cli.exe` 及实验性 Rust 服务骨架 `nekodrop-service-rs.exe`（主服务由重构后的 C# `NekoDropService.exe` 负责实际硬件接管与子进程管理）。 / Integrated the 6-crate Rust backend workspace into the installer: replaced the C# Clash egress watcher with the native Rust `nekodrop-flclash-link.exe` (supporting `--enable`/`--disable`/`--stop`, FlClash / Clash Verge Rev / Standalone discovery, and lease rollback), and bundled `nekodrop-cli.exe` plus experimental `nekodrop-service-rs.exe` alongside the refactored C# `NekoDropService.exe`.
+
 ## v2.9.8 (Preview / 预览版)
 
 - **Apple ID 验证通过后，AirDrop 证书服务器断线时可以接着领证书。** NekoDrop 会重试，并保留已经通过验证的登录状态，不用再输一遍密码和验证码。 / NekoDrop retries AirDrop certificate requests after a connection failure and resumes from the verified Apple ID session without asking for the password or verification code again.

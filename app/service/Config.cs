@@ -134,6 +134,12 @@ public sealed class ServiceConfig
     public bool CardOffBus { get; set; }
     /// <summary>Intel's own INF (oemNN.inf), remembered when the card is first taken.</summary>
     public string VendorInf { get; set; } = "";
+    /// <summary>
+    /// Developer switch (admin-writable service.json only): allows loading unsigned
+    /// local NPP-Radio v1 plugins from radios\ directories. Off by default.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool AllowUnsignedLocalRadioPlugins { get; set; }
 
     public static string Folder =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "nekodrop");

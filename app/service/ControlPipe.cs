@@ -5,6 +5,7 @@ using System.Security.Principal;
 using System.Text;
 using System.Text.Json.Nodes;
 using System.Threading.Channels;
+using NekoDrop.Contracts;
 
 namespace NekoDrop.Service;
 
@@ -17,7 +18,7 @@ namespace NekoDrop.Service;
 /// </summary>
 public sealed class ControlPipe(Supervisor sup)
 {
-    const string Name = "nekodrop";
+    const string Name = ServiceProtocol.ControlPipeName;
     readonly List<PipeClient> _clients = [];
     readonly HashSet<PipeClient> _logClients = [];
 

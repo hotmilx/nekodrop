@@ -6,8 +6,9 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreaded)
 add_compile_definitions(_CRT_SECURE_NO_WARNINGS UNICODE _UNICODE)
 
+add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../radiocommon ${CMAKE_CURRENT_BINARY_DIR}/radiocommon)
+
 add_library(rtw89core STATIC
-    src/rtw89_proxy.cpp
     src/rtw89_fw.cpp
     src/rtw89_elm.cpp
     src/rtw89_gain.cpp
@@ -15,18 +16,15 @@ add_library(rtw89core STATIC
     src/rtw89_phy_stage.cpp
     src/rtw89_rfk.cpp
     src/rtw89_rx.cpp
-    src/rtw8922a.cpp
-    ../mtradio/src/dma.cpp)
-target_include_directories(rtw89core PUBLIC src ../mtradio/src ../driver/regproxy)
-target_link_libraries(rtw89core PUBLIC setupapi cfgmgr32)
+    src/rtw8922a.cpp)
+target_include_directories(rtw89core PUBLIC src)
+target_link_libraries(rtw89core PUBLIC radiocommon)
 
 add_executable(rtw89probe src/probe_main.cpp)
 target_link_libraries(rtw89probe PRIVATE rtw89core winmm)
 add_executable(nekodrop-radio-rtw89 src/radio_rtw89_main.cpp)
-target_include_directories(nekodrop-radio-rtw89 PRIVATE ../iwxradio/src ../mtradio/src)
 target_link_libraries(nekodrop-radio-rtw89 PRIVATE rtw89core winmm advapi32)
 add_executable(rtw89_selftest tests/rtw89_selftest.cpp)
-target_include_directories(rtw89_selftest PRIVATE ../iwxradio/src)
 target_link_libraries(rtw89_selftest PRIVATE rtw89core)
 
 foreach(target rtw89core rtw89probe nekodrop-radio-rtw89 rtw89_selftest)

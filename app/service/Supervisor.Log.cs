@@ -8,95 +8,13 @@ namespace NekoDrop.Service;
 public sealed partial class Supervisor
 {
 
-    static readonly object LogFileLock = new();
-    /// <summary>service.log moves to service.log.1 at this size (the radio adds ~3 lines every 5 s).</summary>
-    const long LogFileLimit = 8 * 1024 * 1024;
-    static readonly System.Threading.Channels.Channel<string> LogQueue =
-        System.Threading.Channels.Channel.CreateBounded<string>(new System.Threading.Channels.BoundedChannelOptions(8192)
-        {
-            SingleReader = true,
-            FullMode = System.Threading.Channels.BoundedChannelFullMode.DropOldest,
-        });
-    static readonly Task LogWriterTask = Task.Run(DrainLogQueueAsync);
-    static bool _logDirSecured;
-
     void Say(string line)
     {
         Log?.Invoke(line);
-        // Invariant: a Saudi region would write the year 1448 (#384).
-        var stamp = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
-        LogQueue.Writer.TryWrite($"{stamp} {line}");
+        ServiceLogger.Enqueue(line);
     }
 
-    static async Task DrainLogQueueAsync()
-    {
-        StreamWriter? writer = null;
-        string logPath = Path.Combine(ServiceConfig.Folder, "service.log");
-        long written = 0;
-        try
-        {
-            while (await LogQueue.Reader.WaitToReadAsync().ConfigureAwait(false))
-            {
-                try
-                {
-                    lock (LogFileLock)
-                    {
-                        if (!_logDirSecured)
-                        {
-                            ServiceConfig.EnsureSecureDirectory();
-                            _logDirSecured = true;
-                        }
-                        if (writer is null)
-                        {
-                            ServiceConfig.RejectReparsePoint(logPath);
-                            var fs = new FileStream(logPath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
-                            written = fs.Length;
-                            writer = new StreamWriter(fs, new System.Text.UTF8Encoding(false));
-                        }
-                        while (LogQueue.Reader.TryRead(out var entry))
-                        {
-                            if (written > LogFileLimit)
-                            {
-                                writer.Dispose();
-                                writer = null;
-                                var old = logPath + ".1";
-                                ServiceConfig.RejectReparsePoint(old);
-                                File.Move(logPath, old, true);
-                                var fs = new FileStream(logPath, FileMode.Create, FileAccess.Write, FileShare.ReadWrite);
-                                written = 0;
-                                writer = new StreamWriter(fs, new System.Text.UTF8Encoding(false));
-                            }
-                            writer.WriteLine(entry);
-                            written += entry.Length + 2;
-                        }
-                        writer.Flush();
-                    }
-                }
-                catch (Exception)
-                {
-                    // Dispose flushes again and throws again on a full disk: that
-                    // must not end the only log writer.
-                    try { writer?.Dispose(); } catch (Exception) { }
-                    writer = null;
-                    _logDirSecured = false;
-                }
-            }
-        }
-        finally
-        {
-            writer?.Dispose();
-        }
-    }
-
-    static void FlushLogs()
-    {
-        try
-        {
-            LogQueue.Writer.TryComplete();
-            LogWriterTask.Wait(TimeSpan.FromSeconds(2));
-        }
-        catch (Exception) { }
-    }
+    static void FlushLogs() => ServiceLogger.Flush();
 
     /// <summary>
     /// The first lines of every service start: which build, on which Windows,
@@ -121,6 +39,7 @@ public sealed partial class Supervisor
         }
         catch (Exception) { }
         Say($"===== nekodrop service {version}; {windows}; mode {_cfg.Mode}, country \"{_cfg.Country}\" =====");
+        RadioPluginHost.Reload(_root, _cfg.AllowUnsignedLocalRadioPlugins, Say);
         try
         {
             Card.Manual = (_cfg.ManualCard, _cfg.ManualModel);
@@ -137,9 +56,10 @@ public sealed partial class Supervisor
                 Say($"card: {card.InstanceId}; driver service {card.Service}, INF {Path.GetFileName(card.InfPath)} ({card.Provider}), problem {card.Problem}" +
                     $"; {p.VendorName} INF on record {Path.GetFileName(_cfg.VendorInf)}");
                 var c = p.Capabilities;
-                Say($"card profile: {p.VendorName} {p.FamilyName} ({p.VendorId}:{p.DeviceId}), radio {p.Chip} ({RadioBackends.VendorOf(p.Chip)} backend), " +
+                var radioDesc = p.PluginModule is { } pm ? $"plugin:{pm.PluginId}" : $"{p.Chip} ({RadioBackends.VendorOf(p.Chip)} backend)";
+                Say($"card profile: {p.VendorName} {p.FamilyName} ({p.VendorId}:{p.DeviceId}), radio {radioDesc}, " +
                     $"concurrent {c.SupportsConcurrentWifi}, fast send {c.SupportsFastSend}, A-MPDU {c.SupportsAggregate}, " +
-                    $"kernel driver {c.SupportsKernelDriver}, register BAR >= 0x{c.MinBarBytes:x}");
+                    $"register BAR >= 0x{c.MinBarBytes:x}");
                 if (EffectiveMode() != _cfg.Mode)
                     Say($"mode: {p.VendorName} {p.FamilyName} cannot keep Wi-Fi beside AirDrop; runs {EffectiveMode()} instead of {_cfg.Mode}");
             }

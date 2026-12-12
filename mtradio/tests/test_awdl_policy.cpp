@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-#include "awdl_policy.h"
+#include "awdl_tx_window.h"
 
 #undef NDEBUG
 #include <cassert>

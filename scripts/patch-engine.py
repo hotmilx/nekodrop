@@ -1091,11 +1091,53 @@ if 'def _media_capabilities():' not in text:
             "MEDIA_CAPABILITIES = json.dumps({'Version': 1}).encode()",
             NL.join([
                 "MEDIA_CAPABILITIES = json.dumps({'Version': 1}).encode()",
+                '_VT_HEVC_LEVELS = {',
+                "    str(p): {'VTMaxPlaybackLevel': 186, 'VTIsHardwareAccelerated': True, 'VTMaxDecodeLevel': 186}",
+                '    for p in (1, 2, 3, 4)',
+                '}',
+                '# Real Apple PFMediaCapabilities v3 payload (verified against live iPhone Air iOS 26',
+                '# and Apple Silicon macOS /Discover responses). Version 1 keys are ignored by iOS and',
+                '# force full on-device HEIC->JPEG and HEVC->H.264 transcoding before /Ask.',
                 'MEDIA_CAPABILITIES_ORIGINAL = json.dumps({',
-                "    'Version': 1,",
-                "    'Codecs': {'hvc1': {'Profiles': {'HEVCMain': {}, 'HEVCMain10': {}}}},",
-                "    'ContainerFormats': {'public.heic': {}, 'public.heif': {}, 'public.avci': {}},",
-                '}).encode()',
+                "    'SupportsAdjustmentBaseResources': True,",
+                "    'Version': 3,",
+                "    'Codecs': {",
+                "        'hvc1': {",
+                "            'Profiles': {",
+                "                'VTIsHDRAllowedOnDevice': True,",
+                "                'VTSupportedProfiles': [1, 2, 3, 4],",
+                "                'VTDoViIsHardwareAccelerated': True,",
+                "                'VTDoViSupportedLevels': [f'{i:02d}' for i in range(1, 10)],",
+                "                'VTPerProfileSupport': _VT_HEVC_LEVELS,",
+                "                'VTDoViSupportedProfiles': ['05', '08'],",
+                '            },',
+                '        },',
+                "        'CodecSupport': {",
+                "            'VTIsHDRAllowedOnDevice': True,",
+                "            'VTCodecSupportDict': {",
+                "                'hvc1': {",
+                "                    'VTIsHDRAllowedOnDevice': True,",
+                "                    'VTPerProfileSupport': _VT_HEVC_LEVELS,",
+                "                    'VTSupportedProfiles': [1, 2, 3, 4],",
+                '                },',
+                "                'apcs': {'VTIsHardwareAccelerated': True},",
+                "                'apcn': {'VTIsHardwareAccelerated': True},",
+                "                'apch': {'VTIsHardwareAccelerated': True},",
+                "                'apco': {'VTIsHardwareAccelerated': True},",
+                "                'ap4x': {'VTIsHardwareAccelerated': True},",
+                "                'ap4h': {'VTIsHardwareAccelerated': True},",
+                '            },',
+                '        },',
+                '    },',
+                "    'ContainerFormats': {",
+                "        'public.heif-standard': {",
+                "            'HeifSubtypes': ['public.avci', 'public.avif', 'public.heic', 'public.heics', 'public.heif'],",
+                '        },',
+                '    },',
+                "    'Vendor': {",
+                "        'com.apple': {'LivePhotoFormatVersion': '1', 'AssetBundleFormatVersion': '1'},",
+                '    },',
+                "}, separators=(',', ':')).encode()",
                 '',
                 '',
                 'def _media_capabilities():',
@@ -3217,3 +3259,1636 @@ _hook('engine.py', [
         '                               self.scope, urls=urls or None, file_icon=file_icon)' + NL,
     ),
 ], 'decoded_icon = base64.b64decode', 'engine send command optional base64 FileIcon')
+
+# Pause background /Discover probes for unnamed peers while an inbound /Upload
+# is actively streaming, and apply exponential backoff (2 -> 8 -> 20 -> 60 s)
+# to repeatedly unreachable peers so distant neighbors (-85 dBm) do not flood the
+# AWDL channel with 15-retry 6 Mbps TX storms while active transfers run.
+_hook('engine.py', [
+    (
+        'UNWILLING_PAUSE_SECONDS = 10' + NL,
+        'UNWILLING_PAUSE_SECONDS = 10' + NL +
+        'UNREACHABLE_BACKOFF_SECONDS = (2, 8, 20, 60)' + NL,
+    ),
+    (
+        NL.join([
+            'class Peer:',
+            '    def __init__(self, address, port):',
+            '        self.address = address',
+            '        self.port = port',
+            '        self.name = None',
+            '        self.model = None',
+            '        self.probing = False',
+            '        self.next_probe = 0.0',
+            '        self.shy = False  # answers only devices it knows',
+        ]),
+        NL.join([
+            'class Peer:',
+            '    def __init__(self, address, port):',
+            '        self.address = address',
+            '        self.port = port',
+            '        self.name = None',
+            '        self.model = None',
+            '        self.probing = False',
+            '        self.next_probe = 0.0',
+            '        self.fail_count = 0',
+            '        self.shy = False  # answers only devices it knows',
+        ]),
+    ),
+    (
+        NL.join([
+            '        if beacon.repulse():',
+            "            logging.info('Bluetooth beacon re-pulsed (%s)', reason)",
+            '            return True',
+        ]),
+        NL.join([
+            '        if beacon.repulse():',
+            '            with self._lock:',
+            '                for p in self._peers.values():',
+            '                    if not p.name:',
+            '                        p.fail_count = 0',
+            "            logging.info('Bluetooth beacon re-pulsed (%s)', reason)",
+            '            return True',
+        ]),
+    ),
+    (
+        NL.join([
+            '    def _reconcile(self, located, scope, stop):',
+            '        now = time.monotonic()',
+            '        gone, probes = [], []',
+        ]),
+        NL.join([
+            '    def _reconcile(self, located, scope, stop):',
+            '        now = time.monotonic()',
+            '        receiving = self.receiving_for() is not None',
+            '        gone, probes = [], []',
+        ]),
+    ),
+    (
+        NL.join([
+            '            for key, (address, port) in located.items():',
+            '                peer = self._peers.setdefault(key, Peer(address, port))',
+            '                peer.address, peer.port = address, port',
+            '                if not peer.name and not peer.probing and now >= peer.next_probe:',
+        ]),
+        NL.join([
+            '            for key, (address, port) in located.items():',
+            '                peer = self._peers.setdefault(key, Peer(address, port))',
+            '                endpoint_changed = (peer.address != address or peer.port != port)',
+            '                peer.address, peer.port = address, port',
+            '                if endpoint_changed and not peer.name:',
+            '                    peer.fail_count = 0',
+            '                    peer.next_probe = 0.0',
+            '                if not receiving and not peer.name and not peer.probing and now >= peer.next_probe:',
+        ]),
+    ),
+    (
+        NL.join([
+            '            peer.shy = found is None',
+            '            pause = (UNWILLING_PAUSE_SECONDS if peer.shy else',
+            '                     (REPULSE_PROBE_WAIT_S if pulsed else PROBE_PAUSE_SECONDS))',
+            '            peer.next_probe = time.monotonic() + pause',
+        ]),
+        NL.join([
+            '            peer.shy = found is None',
+            '            if found:',
+            '                peer.fail_count = 0',
+            '                peer.next_probe = time.monotonic() + PROBE_PAUSE_SECONDS',
+            '            elif peer.shy:',
+            '                peer.fail_count = 0',
+            '                peer.next_probe = time.monotonic() + UNWILLING_PAUSE_SECONDS',
+            '            elif pulsed:',
+            '                peer.fail_count = 0',
+            '                peer.next_probe = time.monotonic() + REPULSE_PROBE_WAIT_S',
+            '            else:',
+            "                peer.fail_count = getattr(peer, 'fail_count', 0) + 1",
+            '                b_idx = min(peer.fail_count - 1, len(UNREACHABLE_BACKOFF_SECONDS) - 1)',
+            '                peer.next_probe = time.monotonic() + UNREACHABLE_BACKOFF_SECONDS[b_idx]',
+        ]),
+    ),
+], 'UNREACHABLE_BACKOFF_SECONDS = (2, 8, 20, 60)', 'pause background /Discover probes during receive + unreachable-peer exponential backoff')
+
+
+# Large-media /Upload preparation grace (120 s) + immediate abandoned-/Ask cleanup:
+# Multi-GB videos or iCloud-backed photos can take > 30 s to prepare on iOS after
+# /Ask 200 OK; if the sender closes or resets the socket before /Upload instead,
+# Handler.finish() notifies ask_abandoned() immediately so UI does not hang for 120 s.
+_hook('receiver.py', [
+    (
+        '    def log_message(self, fmt, *args):' + NL,
+        '    def finish(self):' + NL +
+        '        try:' + NL +
+        '            accepted = self.accepted' + NL +
+        '            self.accepted = None' + NL +
+        "            if accepted is not None and not getattr(accepted, 'links_already_stored', False):" + NL +
+        "                on_abandoned = getattr(self.server.watcher, 'ask_abandoned', None)" + NL +
+        '                if callable(on_abandoned):' + NL +
+        '                    try:' + NL +
+        '                        on_abandoned(accepted)' + NL +
+        '                    except Exception:' + NL +
+        '                        pass' + NL +
+        '        finally:' + NL +
+        '            super().finish()' + NL +
+        '' + NL +
+        '    def log_message(self, fmt, *args):' + NL,
+    ),
+], 'def finish(self):', 'notify watcher immediately when sender closes before /Upload')
+
+_hook('engine.py', [
+    (
+        'UPLOAD_DUE_SECONDS = 30' + NL,
+        'UPLOAD_DUE_SECONDS = 120' + NL,
+    ),
+    (
+        '        self.uploading = False' + NL +
+        '        self.said = 0.0' + NL,
+        '        self.uploading = False' + NL +
+        '        self.said = 0.0' + NL +
+        '        self.due_timer = None' + NL,
+    ),
+    (
+        NL.join([
+            '        if not links:',
+            '            due = threading.Timer(UPLOAD_DUE_SECONDS, self._overdue, [accepted])',
+            '            due.daemon = True',
+            '            due.start()',
+            '        return accepted',
+        ]),
+        NL.join([
+            '        if not links:',
+            '            due = threading.Timer(UPLOAD_DUE_SECONDS, self._overdue, [accepted])',
+            '            due.daemon = True',
+            '            accepted.due_timer = due',
+            '            due.start()',
+            '        return accepted',
+        ]),
+    ),
+    (
+        NL.join([
+            '    def _overdue(self, accepted):',
+            '        if not accepted.uploading:',
+            '            accepted.uploading = True',
+            "            self.events.say('lost', id=accepted.key, reason='nothing arrived',",
+            '                            peer=accepted.address, address=accepted.address)',
+        ]),
+        NL.join([
+            '    def _overdue(self, accepted):',
+            '        with self._lock:',
+            '            if accepted.uploading or accepted.cancelled:',
+            '                return',
+            '            accepted.uploading = True',
+            '            accepted.due_timer = None',
+            "        self.events.say('lost', id=accepted.key, reason='nothing arrived',",
+            '                        peer=accepted.address, address=accepted.address)',
+            '',
+            '    def ask_abandoned(self, accepted):',
+            '        """Sender closed or reset the /Ask connection before starting /Upload."""',
+            '        with self._lock:',
+            '            if accepted.uploading or accepted.cancelled:',
+            '                return',
+            '            accepted.uploading = True',
+            '            timer = accepted.due_timer',
+            '            accepted.due_timer = None',
+            '        if timer is not None:',
+            '            timer.cancel()',
+            "        self.events.say('lost', id=accepted.key, reason='connection lost before upload',",
+            '                        peer=accepted.address, address=accepted.address)',
+        ]),
+    ),
+    (
+        NL.join([
+            '        elif accepted.uploading:',
+            '            return None',
+            '        with self._lock:',
+            '            if accepted.cancelled:',
+            '                return None',
+            '            accepted.uploading = True',
+            '            if not self._active:',
+            '                self._receiving_since = time.monotonic()',
+            '            self._active[accepted.key] = accepted',
+        ]),
+        NL.join([
+            '        timer = None',
+            '        with self._lock:',
+            '            if accepted.uploading or accepted.cancelled:',
+            '                return None',
+            '            accepted.uploading = True',
+            '            timer = accepted.due_timer',
+            '            accepted.due_timer = None',
+            '            if not self._active:',
+            '                self._receiving_since = time.monotonic()',
+            '            self._active[accepted.key] = accepted',
+            '        if timer is not None:',
+            '            timer.cancel()',
+        ]),
+    ),
+], 'def ask_abandoned(self, accepted):', '120 s upload prep grace + immediate abandoned-ask cleanup')
+
+
+# #231: tolerate in-place AWDL MAC / fe80:: IPv6 rotation without restarting
+# Looking, the BLE beacon, or the HTTPS receiver on port 8771:
+# - mdns.Browser.update_own_address(): keeps Windows Winsock multicast loopback
+#   filtering in sync so the rotated local IPv6 is never listed as a remote peer.
+# - mdns.Announcer.update_address(): atomically updates the advertised AAAA
+#   record and broadcasts a CACHE_FLUSH packet without stopping the responder.
+# - Engine._watch_link() + sync_local_address(): handles same-ifIndex IPv6
+#   rotation in place and reconciles eagerly around connect/probe so transient
+#   WSAEADDRNOTAVAIL/ENETUNREACH/ECONNABORTED/EHOSTUNREACH errors retry cleanly.
+_hook('mdns.py', [
+    (
+        '    def devices(self, within=None):' + NL,
+        '    def drop_address(self, address):' + NL +
+        '        """Drop any cached instance whose resolved AAAA or SRV source matches `address`."""' + NL +
+        '        target = _parse_ipv6(address)' + NL +
+        '        if target is None:' + NL +
+        '            return' + NL +
+        '        dead_hosts = {host for host, addr in self._addresses.items()' + NL +
+        '                      if _parse_ipv6(addr) == target}' + NL +
+        '        for host in dead_hosts:' + NL +
+        '            self._addresses.pop(host, None)' + NL +
+        '        dead_names = {' + NL +
+        '            name for name, (host, _, source) in self._services.items()' + NL +
+        '            if host in dead_hosts or _parse_ipv6(source) == target' + NL +
+        '        }' + NL +
+        '        for name in dead_names:' + NL +
+        '            self._names.discard(name)' + NL +
+        '            self._services.pop(name, None)' + NL +
+        '            self._heard.pop(name, None)' + NL +
+        '' + NL +
+        '    def devices(self, within=None):' + NL,
+    ),
+    (
+        '        self._own_address = _parse_ipv6(_addr)' + NL,
+        '        self._own_lock = threading.Lock()' + NL +
+        '        self._own_address = _parse_ipv6(_addr)' + NL +
+        '        self._purge_addrs = set()' + NL,
+    ),
+    (
+        '    def close(self):' + NL +
+        '        self.sock.close()' + NL,
+        '    def update_own_address(self, address):' + NL +
+        '        """Update self-loopback filter and schedule purge of pre-sync self records."""' + NL +
+        '        new_ip = _parse_ipv6(address)' + NL +
+        '        with self._own_lock:' + NL +
+        '            old_ip = self._own_address' + NL +
+        '            self._own_address = new_ip' + NL +
+        '            if old_ip is not None:' + NL +
+        '                self._purge_addrs.add(old_ip)' + NL +
+        '            if new_ip is not None:' + NL +
+        '                self._purge_addrs.add(new_ip)' + NL +
+        '' + NL +
+        '    def _drain_purges(self):' + NL +
+        '        with self._own_lock:' + NL +
+        '            if not self._purge_addrs:' + NL +
+        '                return' + NL +
+        '            to_drop = tuple(self._purge_addrs)' + NL +
+        '            self._purge_addrs.clear()' + NL +
+        '        for addr in to_drop:' + NL +
+        '            self.instances.drop_address(addr)' + NL +
+        '' + NL +
+        '    def close(self):' + NL +
+        '        self.sock.close()' + NL,
+    ),
+    (
+        NL.join([
+            '    def poll(self):',
+            '        """Ask if it is time to, wait for one packet, and return what can be',
+            '        reached so far."""',
+            '        if not _mdns_retry_socket(self, QUERY_PERIOD_S, time.sleep):',
+            '            return {}',
+        ]),
+        NL.join([
+            '    def poll(self):',
+            '        """Ask if it is time to, wait for one packet, and return what can be',
+            '        reached so far."""',
+            '        self._drain_purges()',
+            '        if not _mdns_retry_socket(self, QUERY_PERIOD_S, time.sleep):',
+            '            return {}',
+        ]),
+    ),
+    (
+        NL.join([
+            '        try:',
+            '            packet, sender = self.sock.recvfrom(MAX_PACKET)',
+            '        except TimeoutError:',
+            '            return self.instances.located()',
+            '        except OSError as error:',
+            '            if _mdns_link_failure(self, error):',
+            '                return {}',
+            "            logging.warning('mdns: receive failed: %s', error)",
+            '            time.sleep(MIN_REPLY_GAP_S)',
+            '            return self.instances.located()',
+            "        src = sender[0].split('%')[0]",
+            '        if sender[3] == self.interface_index and (self._own_address is None or _parse_ipv6(src) != self._own_address):',
+            '            _mdns_link_works(self)',
+            '            self.heard += bool(response_records(packet))',
+            '            self.instances.feed(packet, src)',
+            '        return self.instances.located()',
+        ]),
+        NL.join([
+            '        try:',
+            '            packet, sender = self.sock.recvfrom(MAX_PACKET)',
+            '        except TimeoutError:',
+            '            self._drain_purges()',
+            '            return self.instances.located()',
+            '        except OSError as error:',
+            '            if _mdns_link_failure(self, error):',
+            '                return {}',
+            "            logging.warning('mdns: receive failed: %s', error)",
+            '            time.sleep(MIN_REPLY_GAP_S)',
+            '            self._drain_purges()',
+            '            return self.instances.located()',
+            "        src = sender[0].split('%')[0]",
+            '        with self._own_lock:',
+            '            own = self._own_address',
+            '        if sender[3] == self.interface_index and (own is None or _parse_ipv6(src) != own):',
+            '            _mdns_link_works(self)',
+            '            self.heard += bool(response_records(packet))',
+            '            self.instances.feed(packet, src)',
+            '        self._drain_purges()',
+            '        return self.instances.located()',
+        ]),
+    ),
+    (
+        NL.join([
+            'def _mdns_retry_socket(owner, timeout, wait):',
+            "    due = getattr(owner, '_mdns_retry_at', None)",
+            '    if due is None:',
+            '        return True',
+            '    remaining = due - time.monotonic()',
+            '    if remaining > 0:',
+            '        wait(min(remaining, QUERY_PERIOD_S))',
+            '        return False',
+            '    fresh = None',
+            '    try:',
+            '        fresh = open_socket(owner.interface_index)',
+            '        fresh.settimeout(timeout)',
+            '    except OSError as error:',
+            '        if fresh is not None:',
+            '            fresh.close()',
+            '        _mdns_link_failure(owner, error, already_retrying=True)',
+            '        return False',
+            '    old, owner.sock = owner.sock, fresh',
+            '    old.close()',
+            '    # Keep the accumulated delay until IO succeeds; merely opening a socket',
+            '    # does not mean this interface has a usable route.',
+            '    owner._mdns_retry_at = None',
+            '    return True',
+        ]),
+        NL.join([
+            'def _mdns_retry_socket(owner, timeout, wait):',
+            "    lock_fn = getattr(owner, '_state_lock', None)",
+            '    lock = lock_fn() if callable(lock_fn) else None',
+            '    if lock is not None:',
+            '        with lock:',
+            "            due = getattr(owner, '_mdns_retry_at', None)",
+            '    else:',
+            "        due = getattr(owner, '_mdns_retry_at', None)",
+            '    if due is None:',
+            '        return True',
+            '    remaining = due - time.monotonic()',
+            '    if remaining > 0:',
+            '        wait(min(remaining, QUERY_PERIOD_S))',
+            '        return False',
+            '    fresh = None',
+            '    try:',
+            '        fresh = open_socket(owner.interface_index)',
+            '        fresh.settimeout(timeout)',
+            '    except OSError as error:',
+            '        if fresh is not None:',
+            '            fresh.close()',
+            '        if lock is not None:',
+            '            with lock:',
+            '                _mdns_link_failure(owner, error, already_retrying=True)',
+            '        else:',
+            '            _mdns_link_failure(owner, error, already_retrying=True)',
+            '        return False',
+            '    if lock is not None:',
+            '        with lock:',
+            '            old, owner.sock = owner.sock, fresh',
+            '            # Keep the accumulated delay until IO succeeds; merely opening a socket',
+            '            # does not mean this interface has a usable route.',
+            '            owner._mdns_retry_at = None',
+            '    else:',
+            '        old, owner.sock = owner.sock, fresh',
+            '        owner._mdns_retry_at = None',
+            '    old.close()',
+            '    return True',
+        ]),
+    ),
+    (
+        '        self.stopping = threading.Event()' + NL +
+        "        self.thread = threading.Thread(target=self._run, name='mdns', daemon=True)" + NL,
+        '        self.stopping = threading.Event()' + NL +
+        '        self._lock = threading.Lock()' + NL +
+        '        self._announcement = self.service.response()' + NL +
+        '        self._closed = False' + NL +
+        '        self.on_query = None' + NL +
+        '        self._last_query_sender = None' + NL +
+        '        self._reannounce_timer = None' + NL +
+        '        self._pending_unicast = set()' + NL +
+        "        self.thread = threading.Thread(target=self._run, name='mdns', daemon=True)" + NL,
+    ),
+    (
+        '    def stop(self):' + NL +
+        '        self.stopping.set()' + NL +
+        '        self.thread.join()' + NL +
+        '        self._send(self.service.response(alive=False))' + NL +
+        '        self.sock.close()' + NL,
+        '    def _state_lock(self):' + NL +
+        "        lock = getattr(self, '_lock', None)" + NL +
+        '        if lock is None:' + NL +
+        '            lock = threading.Lock()' + NL +
+        '            self._lock = lock' + NL +
+        '        return lock' + NL +
+        '' + NL +
+        '    def update_address(self, address):' + NL +
+        '        """Atomically update announced AAAA and send CACHE_FLUSH without restart."""' + NL +
+        '        if self.stopping.is_set():' + NL +
+        '            return' + NL +
+        "        new_ip = ipaddress.IPv6Address(str(address).split('%')[0])" + NL +
+        '        with self._state_lock():' + NL +
+        "            if self.stopping.is_set() or getattr(self, '_closed', False) or new_ip == self.service.address:" + NL +
+        '                return' + NL +
+        '            self.service.address = new_ip' + NL +
+        '            packet = self.service.response()' + NL +
+        '            self._announcement = packet' + NL +
+        "            if getattr(self, '_mdns_retry_at', None) is not None:" + NL +
+        '                self._mdns_retry_at = None' + NL +
+        '            self._send_locked(packet)' + NL +
+        '        self.schedule_reannounce(0.15)' + NL +
+        '' + NL +
+        '    def announce_now(self, unicast_target=None):' + NL +
+        '        if self.stopping.is_set():' + NL +
+        '            return' + NL +
+        '        with self._state_lock():' + NL +
+        "            if self.stopping.is_set() or getattr(self, '_closed', False):" + NL +
+        '                return' + NL +
+        "            packet = getattr(self, '_announcement', None) or self.service.response()" + NL +
+        "            pending = getattr(self, '_pending_unicast', None)" + NL +
+        '            targets = list(pending) if pending else []' + NL +
+        '            if pending:' + NL +
+        '                pending.clear()' + NL +
+        '            if unicast_target is not None and unicast_target not in targets:' + NL +
+        '                targets.append(unicast_target)' + NL +
+        '            for target in targets:' + NL +
+        '                self._send_locked(packet, target)' + NL +
+        '            self._send_locked(packet)' + NL +
+        '' + NL +
+        '    def schedule_reannounce(self, delay=0.13, unicast_target=None):' + NL +
+        '        if self.stopping.is_set():' + NL +
+        '            return' + NL +
+        '        with self._state_lock():' + NL +
+        "            if self.stopping.is_set() or getattr(self, '_closed', False):" + NL +
+        '                return' + NL +
+        '            if unicast_target is not None:' + NL +
+        "                pending = getattr(self, '_pending_unicast', None)" + NL +
+        '                if pending is None:' + NL +
+        '                    pending = set()' + NL +
+        '                    self._pending_unicast = pending' + NL +
+        '                if len(pending) < 8:' + NL +
+        '                    pending.add(unicast_target)' + NL +
+        "            old = getattr(self, '_reannounce_timer', None)" + NL +
+        '            if old is not None:' + NL +
+        '                old.cancel()' + NL +
+        '            t = threading.Timer(max(0.01, float(delay)), self.announce_now)' + NL +
+        '            t.daemon = True' + NL +
+        '            self._reannounce_timer = t' + NL +
+        '            t.start()' + NL +
+        '' + NL +
+        '    def stop(self):' + NL +
+        '        self.stopping.set()' + NL +
+        '        with self._state_lock():' + NL +
+        "            timer = getattr(self, '_reannounce_timer', None)" + NL +
+        '            self._reannounce_timer = None' + NL +
+        "            pending = getattr(self, '_pending_unicast', None)" + NL +
+        '            if pending:' + NL +
+        '                pending.clear()' + NL +
+        '        if timer is not None:' + NL +
+        '            timer.cancel()' + NL +
+        '        if self.thread.ident is not None:' + NL +
+        '            self.thread.join()' + NL +
+        '        with self._state_lock():' + NL +
+        "            if not getattr(self, '_closed', False):" + NL +
+        '                goodbye = self.service.response(alive=False)' + NL +
+        '                self._send_locked(goodbye)' + NL +
+        '                self._closed = True' + NL +
+        '                self.sock.close()' + NL,
+    ),
+    (
+        NL.join([
+            '    def _send_to(self, packet, target):',
+            "        if getattr(self, '_mdns_retry_at', None) is not None:",
+            '            return',
+            '        try:',
+            '            self.sock.sendto(packet, target)',
+            '            _mdns_link_works(self)',
+            '        except OSError as error:',
+            '            if not self.stopping.is_set() and not _mdns_link_failure(self, error):',
+            "                logging.warning('mdns: send failed: %s', error)",
+        ]),
+        NL.join([
+            '    def _send_locked(self, packet, target=None):',
+            "        if getattr(self, '_closed', False):",
+            '            return',
+            "        if getattr(self, '_mdns_retry_at', None) is not None:",
+            '            return',
+            '        if target is None:',
+            '            target = (GROUP, PORT, 0, self.interface_index)',
+            '        try:',
+            '            self.sock.sendto(packet, target)',
+            '            _mdns_link_works(self)',
+            '        except OSError as error:',
+            '            if not self.stopping.is_set() and not _mdns_link_failure(self, error):',
+            "                logging.warning('mdns: send failed: %s', error)",
+            '',
+            '    def _send_to(self, packet, target):',
+            '        with self._state_lock():',
+            '            if self.stopping.is_set():',
+            '                return',
+            '            self._send_locked(packet, target)',
+        ]),
+    ),
+    (
+        NL.join([
+            '        except OSError as error:',
+            '            if not self.stopping.is_set() and not _mdns_link_failure(self, error):',
+            "                logging.warning('mdns: receive failed: %s', error)",
+            '                self.stopping.wait(MIN_REPLY_GAP_S)',
+            '            return False',
+            '        if sender[3] != self.interface_index or _parse_ipv6(sender[0]) == self.service.address:',
+            '            return False',
+            '        _mdns_link_works(self)',
+        ]),
+        NL.join([
+            '        except OSError as error:',
+            '            with self._state_lock():',
+            '                handled = self.stopping.is_set() or _mdns_link_failure(self, error)',
+            '            if not handled:',
+            "                logging.warning('mdns: receive failed: %s', error)",
+            '                self.stopping.wait(MIN_REPLY_GAP_S)',
+            '            return False',
+            '        with self._state_lock():',
+            '            own_addr = self.service.address',
+            '            if sender[3] != self.interface_index or _parse_ipv6(sender[0]) == own_addr:',
+            '                return False',
+            '            _mdns_link_works(self)',
+        ]),
+    ),
+    (
+        NL.join([
+            '    def _run(self):',
+            '        announcement = self.service.response()',
+            "        last_announce = last_reply = float('-inf')",
+            '        recent_unicast = {}',
+            '        while not self.stopping.is_set():',
+            '            if not _mdns_retry_socket(self, ANNOUNCE_PERIOD_S, self.stopping.wait):',
+            '                continue',
+            '            now = time.monotonic()',
+            '            if now - last_announce >= ANNOUNCE_PERIOD_S:',
+            '                self._send(announcement)',
+            '                last_announce = now',
+            "                if getattr(self, '_mdns_retry_at', None) is not None:",
+            '                    continue',
+            '            asked = self._asked()',
+            '            now = time.monotonic()',
+            '            if not asked or self.stopping.is_set():',
+            '                continue',
+            '            host = self.service.host_name.lower()',
+            '            if all(name == host and rtype in (TYPE_A, TYPE_AAAA) for name, rtype in asked):',
+            '                reply = self.service.address_response({rtype for _, rtype in asked})',
+            '            else:',
+            '                reply = announcement',
+        ]),
+        NL.join([
+            '    def _run(self):',
+            '        lock = self._state_lock()',
+            '        with lock:',
+            "            if not hasattr(self, '_announcement'):",
+            '                self._announcement = self.service.response()',
+            "        last_announce = last_reply = float('-inf')",
+            '        recent_unicast = {}',
+            '        while not self.stopping.is_set():',
+            '            if not _mdns_retry_socket(self, ANNOUNCE_PERIOD_S, self.stopping.wait):',
+            '                continue',
+            '            with lock:',
+            '                announcement = self._announcement',
+            '            now = time.monotonic()',
+            '            if now - last_announce >= ANNOUNCE_PERIOD_S:',
+            '                self._send(announcement)',
+            '                last_announce = now',
+            '                with lock:',
+            "                    retrying = getattr(self, '_mdns_retry_at', None) is not None",
+            '                if retrying:',
+            '                    continue',
+            '            asked = self._asked()',
+            '            now = time.monotonic()',
+            '            if not asked or self.stopping.is_set():',
+            '                continue',
+            '            host = self.service.host_name.lower()',
+            '            with lock:',
+            '                announcement = self._announcement',
+            '                if all(name == host and rtype in (TYPE_A, TYPE_AAAA) for name, rtype in asked):',
+            '                    reply = self.service.address_response({rtype for _, rtype in asked})',
+            '                else:',
+            '                    reply = announcement',
+        ]),
+    ),
+    (
+        NL.join([
+            '        self._last_qu_sender = (sender[0], sender[1], 0, self.interface_index) if (asked and any_qu) else None',
+            '        if asked:',
+        ]),
+        NL.join([
+            '        self._last_qu_sender = (sender[0], sender[1], 0, self.interface_index) if (asked and any_qu) else None',
+            "        self._last_query_sender = sender[0].split('%')[0] if asked else None",
+            '        if asked:',
+        ]),
+    ),
+    (
+        NL.join([
+            '            if now - last_reply >= MIN_REPLY_GAP_S:',
+            '                self._send(reply)',
+            '                last_reply = now',
+            '                if reply is announcement:',
+            '                    last_announce = now',
+        ]),
+        NL.join([
+            '            if now - last_reply >= MIN_REPLY_GAP_S:',
+            '                self._send(reply)',
+            '                last_reply = now',
+            '                if reply is announcement:',
+            '                    last_announce = now',
+            "            cb = getattr(self, 'on_query', None)",
+            "            q_sender = getattr(self, '_last_query_sender', None)",
+            '            if callable(cb) and q_sender:',
+            '                try:',
+            '                    cb(q_sender, asked)',
+            '                except Exception:',
+            "                    logging.debug('mdns: on_query callback failed', exc_info=True)",
+        ]),
+    ),
+], 'def schedule_reannounce(self, delay=0.13, unicast_target=None):', 'hot mDNS AAAA, self-filter update, on_query hook, and lock-safe staggered re-announce')
+
+_hook('engine.py', [
+    (
+        'SPARE_PORTS = (*range(8771, 8780), *range(18771, 18780), *range(28771, 28780))  # nekodrop: firewall allows these; avoids Hyper-V excluded blocks (#30)' + NL,
+        'SPARE_PORTS = (*range(8771, 8780), *range(18771, 18780), *range(28771, 28780))  # nekodrop: firewall allows these; avoids Hyper-V excluded blocks (#30)' + NL +
+        'LOCAL_ROTATION_WINERRORS = (10049, 10051, 10053, 10065)' + NL +
+        'LOCAL_ROTATION_ERRNOS = tuple(e for e in (errno.EADDRNOTAVAIL, errno.ENETUNREACH, errno.EHOSTUNREACH) if e)' + NL +
+        '' + NL +
+        '' + NL +
+        'def _is_local_addr_rotation_error(error):' + NL +
+        "    return (getattr(error, 'winerror', None) in LOCAL_ROTATION_WINERRORS" + NL +
+        "            or getattr(error, 'errno', None) in LOCAL_ROTATION_ERRNOS)" + NL,
+    ),
+    (
+        '    def stop(self, reason=None):' + NL,
+        '    def update_address(self, index, address):' + NL +
+        '        """Hot-update mDNS AAAA after in-place AWDL MAC rotation (same ifIndex)."""' + NL +
+        '        if not self.server:' + NL +
+        '            return False' + NL +
+        '        self.settings.interface_index = index' + NL +
+        '        if self.announcer:' + NL +
+        '            self.announcer.update_address(address)' + NL +
+        "        logging.info('receiving address rotated on ifIndex %d -> %s (port %d kept)'," + NL +
+        '                     index, address, self.settings.port)' + NL +
+        '        return True' + NL +
+        '' + NL +
+        '    def stop(self, reason=None):' + NL,
+    ),
+    (
+        '        self._beacon_held = False' + NL +
+        '        self._last_receiving = 0.0' + NL,
+        '        self._beacon_held = False' + NL +
+        '        self._last_receiving = 0.0' + NL +
+        '        self._browser = None' + NL +
+        '        self._local_address = None' + NL +
+        '        self._addr_gen = 0' + NL +
+        '        self.sync_local_address = lambda: False' + NL,
+    ),
+    (
+        NL.join([
+            '    def link(self, scope):',
+            '        """Called with the adapter\'s index when the link comes up, and with',
+            '        None when it goes down."""',
+            '        self._halt()',
+            '        self._scope = scope',
+            '        if scope is not None and self.wanted.is_set():',
+            '            self._begin()',
+        ]),
+        NL.join([
+            '    @property',
+            '    def addr_gen(self):',
+            '        with self._lock:',
+            '            return self._addr_gen',
+            '',
+            '    def on_local_address_changed(self, address=None):',
+            '        """Update Browser self-filter and wake unnamed probes after local MAC rotation."""',
+            '        with self._lock:',
+            '            self._addr_gen += 1',
+            '            if address:',
+            '                self._local_address = address',
+            '            browser = self._browser',
+            '            for p in self._peers.values():',
+            '                if not p.name:',
+            '                    p.next_probe = 0.0',
+            '        if address and browser is not None:',
+            "            upd = getattr(browser, 'update_own_address', None)",
+            '            if callable(upd):',
+            '                upd(address)',
+            '',
+            '    def link(self, scope):',
+            '        """Called with the adapter\'s index when the link comes up, and with',
+            '        None when it goes down."""',
+            '        self._halt()',
+            '        with self._lock:',
+            '            self._local_address = None',
+            '        self._scope = scope',
+            '        if scope is not None and self.wanted.is_set():',
+            '            self._begin()',
+        ]),
+    ),
+    (
+        NL.join([
+            '        try:',
+            '            browser = mdns.Browser(receiver.SERVICE_TYPE, scope)',
+            '        except OSError as error:',
+            "            logging.warning('cannot look for receivers: %s', error)",
+            "            self.events.say('looking', on=False, why=str(error))",
+            '            return',
+            '        try:',
+        ]),
+        NL.join([
+            '        try:',
+            '            browser = mdns.Browser(receiver.SERVICE_TYPE, scope)',
+            '        except OSError as error:',
+            "            logging.warning('cannot look for receivers: %s', error)",
+            "            self.events.say('looking', on=False, why=str(error))",
+            '            return',
+            '        with self._lock:',
+            '            self._browser = browser',
+            '            known_addr = self._local_address',
+            '        if known_addr:',
+            "            upd = getattr(browser, 'update_own_address', None)",
+            '            if callable(upd):',
+            '                upd(known_addr)',
+            '        try:',
+        ]),
+    ),
+    (
+        NL.join([
+            '        finally:',
+            '            browser.close()',
+        ]),
+        NL.join([
+            '        finally:',
+            '            with self._lock:',
+            '                if self._browser is browser:',
+            '                    self._browser = None',
+            '            browser.close()',
+        ]),
+    ),
+    (
+        NL.join([
+            '    def _probe(self, key, peer, scope, stop):',
+            '        pulsed = False',
+            '        found = False',
+            '        for attempt in range(2):',
+            '            try:',
+            '                found = sender.receiver_identity(peer.address, peer.port, scope, self.context)',
+            '                break',
+            '            except sender.Unwilling as error:',
+            "                logging.info('a receiver at %s refuses this computer: %s', peer.address, error)",
+            '                found = None',
+            '                break',
+            '            except sender.Unreachable as error:',
+            '                err_s = str(error).lower()',
+            '                # iOS sharingd frequently drops the first /Discover right after BLE wake',
+            '                # and answers within ~100 ms on an immediate second TLS connection.',
+            "                if attempt == 0 and not stop.is_set() and ('remote end closed' in err_s or 'remotedisconnected' in err_s):",
+            "                    logging.info('a receiver at %s closed warmup /Discover; retrying in %d ms',",
+            '                                 peer.address, int(DISCOVER_WARMUP_RETRY_S * 1000))',
+            '                    if not stop.wait(DISCOVER_WARMUP_RETRY_S):',
+            '                        continue',
+            "                logging.info('a receiver at %s does not answer yet: %s', peer.address, error)",
+            '                found = False',
+            "                if not stop.is_set() and ('10061' in err_s or 'refused' in err_s):",
+            "                    pulsed = bool(self.repulse_beacon('refused'))",
+            '                break',
+            '        with self._lock:',
+            '            peer.probing = False',
+            '            # None is a receiver that keeps its name for those it knows, or',
+            '            # would not have our certificate at all.',
+            '            peer.shy = found is None',
+            '            if found:',
+            '                peer.fail_count = 0',
+            '                peer.next_probe = time.monotonic() + PROBE_PAUSE_SECONDS',
+            '            elif peer.shy:',
+            '                peer.fail_count = 0',
+            '                peer.next_probe = time.monotonic() + UNWILLING_PAUSE_SECONDS',
+            '            elif pulsed:',
+            '                peer.fail_count = 0',
+            '                peer.next_probe = time.monotonic() + REPULSE_PROBE_WAIT_S',
+            '            else:',
+            "                peer.fail_count = getattr(peer, 'fail_count', 0) + 1",
+            '                b_idx = min(peer.fail_count - 1, len(UNREACHABLE_BACKOFF_SECONDS) - 1)',
+            '                peer.next_probe = time.monotonic() + UNREACHABLE_BACKOFF_SECONDS[b_idx]',
+        ]),
+        NL.join([
+            '    def _probe(self, key, peer, scope, stop):',
+            '        pulsed = False',
+            '        found = False',
+            "        sync_fn = getattr(self, 'sync_local_address', None)",
+            '        if callable(sync_fn):',
+            '            sync_fn()',
+            '        addr_gen = self.addr_gen',
+            '        for attempt in range(2):',
+            '            try:',
+            '                found = sender.receiver_identity(peer.address, peer.port, scope, self.context)',
+            '                break',
+            '            except sender.Unwilling as error:',
+            "                logging.info('a receiver at %s refuses this computer: %s', peer.address, error)",
+            '                found = None',
+            '                break',
+            '            except sender.Unreachable as error:',
+            '                if callable(sync_fn):',
+            '                    sync_fn()',
+            '                err_s = str(error).lower()',
+            "                err_msg = err_s.split(' ', 1)[1] if ' ' in err_s else err_s",
+            '                # iOS sharingd frequently drops the first /Discover right after BLE wake',
+            '                # and answers within ~100 ms on an immediate second TLS connection.',
+            "                is_warmup_drop = ('remote end closed' in err_msg or 'remotedisconnected' in err_msg)",
+            '                rotated = (self.addr_gen != addr_gen)',
+            '                is_addr_rot = rotated or (',
+            "                    err_s.startswith('tcp:') and",
+            "                    any(tok in err_msg for tok in ('10049', '10051', '10053', '10065',",
+            "                                                   'eaddrnotavail', 'enetunreach',",
+            "                                                   'ehostunreach', 'not valid in its context')))",
+            '                if attempt == 0 and (is_warmup_drop or is_addr_rot) and not stop.is_set():',
+            '                    addr_gen = self.addr_gen',
+            '                    wait_s = 1.8 if is_addr_rot else DISCOVER_WARMUP_RETRY_S',
+            "                    logging.info('a receiver at %s hit %s on /Discover; retrying in %d ms',",
+            '                                 peer.address,',
+            "                                 'local address rotation' if is_addr_rot else 'warmup drop',",
+            '                                 int(wait_s * 1000))',
+            '                    if not stop.wait(wait_s):',
+            '                        if callable(sync_fn):',
+            '                            sync_fn()',
+            '                        addr_gen = self.addr_gen',
+            '                        continue',
+            '                    found = False',
+            '                    break',
+            "                logging.info('a receiver at %s does not answer yet: %s', peer.address, error)",
+            '                found = False',
+            "                if not stop.is_set() and ('10061' in err_msg or 'refused' in err_msg):",
+            "                    pulsed = bool(self.repulse_beacon('refused'))",
+            '                break',
+            '        with self._lock:',
+            '            peer.probing = False',
+            '            # None is a receiver that keeps its name for those it knows, or',
+            '            # would not have our certificate at all.',
+            '            peer.shy = found is None',
+            '            if not found and self._addr_gen != addr_gen:',
+            '                # The local address rotated mid-probe: probe again at once.',
+            '                peer.fail_count = 0',
+            '                peer.next_probe = 0.0',
+            '            elif found:',
+            '                peer.fail_count = 0',
+            '                peer.next_probe = time.monotonic() + PROBE_PAUSE_SECONDS',
+            '            elif peer.shy:',
+            '                peer.fail_count = 0',
+            '                peer.next_probe = time.monotonic() + UNWILLING_PAUSE_SECONDS',
+            '            elif pulsed:',
+            '                peer.fail_count = 0',
+            '                peer.next_probe = time.monotonic() + REPULSE_PROBE_WAIT_S',
+            '            else:',
+            "                peer.fail_count = getattr(peer, 'fail_count', 0) + 1",
+            '                b_idx = min(peer.fail_count - 1, len(UNREACHABLE_BACKOFF_SECONDS) - 1)',
+            '                peer.next_probe = time.monotonic() + UNREACHABLE_BACKOFF_SECONDS[b_idx]',
+        ]),
+    ),
+    (
+        NL.join([
+            '            retry_deadline = time.monotonic() + 12.0',
+            '            ask_drops = 0',
+            '            def deliver_once(target):',
+            '                if urls:',
+            '                    return sender.deliver_urls(target.address, target.port, scope, self.context,',
+            '                                               self.settings.name, urls, watch)',
+            '                if file_icon:',
+            '                    return sender.deliver(target.address, target.port, scope, self.context,',
+            '                                          self.settings.name, files, watch, file_icon=file_icon)',
+            '                return sender.deliver(target.address, target.port, scope, self.context,',
+            '                                      self.settings.name, files, watch)',
+            '            while True:',
+            '                try:',
+            '                    outcome = deliver_once(peer)',
+            '                    break',
+            '                except (ConnectionRefusedError, TimeoutError,',
+            '                        http.client.RemoteDisconnected, ConnectionResetError) as error:',
+            '                    if watch.cancelled or watch.was_accepted:',
+            '                        raise',
+            '                    is_ask_drop = isinstance(error, (http.client.RemoteDisconnected,',
+            '                                                     ConnectionResetError))',
+            '                    if not is_ask_drop and watch.reached:',
+            '                        raise',
+            '                    if is_ask_drop and ask_drops < 3 and time.monotonic() < retry_deadline:',
+            '                        ask_drops += 1',
+            "                        logging.info('receiver closed connection before /Ask response (%s); '",
+            "                                     'retrying (%d/3)', error or type(error).__name__, ask_drops)",
+            "                        self.looking.repulse_beacon('send_refused')",
+            '                        self.looking.keep_alive(watch.peer_key, 6.0)',
+            '                        watch._connection = None',
+            '                        time.sleep(1.5)',
+            '                        if watch.cancelled:',
+            '                            raise',
+            '                        fresh = self.looking.peer(watch.peer_key)',
+            '                        if fresh is not None:',
+            '                            peer = fresh',
+            '                        continue',
+            '                    is_refused = isinstance(error, ConnectionRefusedError)',
+            '                    if is_refused and time.monotonic() < retry_deadline:',
+            "                        self.looking.repulse_beacon('send_refused')",
+            '                        self.looking.keep_alive(watch.peer_key, 6.0)',
+            '                        time.sleep(1.5)',
+            '                        if watch.cancelled:',
+            '                            raise',
+            '                        fresh = self.looking.peer(watch.peer_key)',
+            '                        if fresh is not None:',
+            '                            peer = fresh',
+            '                        continue',
+            '                    if is_ask_drop:',
+            '                        raise',
+        ]),
+        NL.join([
+            '            started = time.monotonic()',
+            '            retry_deadline = started + 12.0',
+            '            hard_deadline = started + 35.0',
+            '            ask_drops = 0',
+            '            addr_rot_retries = 0',
+            '            def deliver_once(target):',
+            '                if urls:',
+            '                    return sender.deliver_urls(target.address, target.port, scope, self.context,',
+            '                                               self.settings.name, urls, watch)',
+            '                if file_icon:',
+            '                    return sender.deliver(target.address, target.port, scope, self.context,',
+            '                                          self.settings.name, files, watch, file_icon=file_icon)',
+            '                return sender.deliver(target.address, target.port, scope, self.context,',
+            '                                      self.settings.name, files, watch)',
+            '            while True:',
+            "                sync_fn = getattr(self.looking, 'sync_local_address', None)",
+            '                if callable(sync_fn):',
+            '                    sync_fn()',
+            "                raw_gen = getattr(self.looking, 'addr_gen', 0)",
+            '                addr_gen = raw_gen if isinstance(raw_gen, int) else 0',
+            '                try:',
+            '                    outcome = deliver_once(peer)',
+            '                    break',
+            '                except (ConnectionRefusedError, TimeoutError,',
+            '                        http.client.RemoteDisconnected, ConnectionResetError, OSError) as error:',
+            '                    if watch.cancelled or watch.was_accepted:',
+            '                        raise',
+            '                    if callable(sync_fn):',
+            '                        sync_fn()',
+            "                    cur_raw_gen = getattr(self.looking, 'addr_gen', 0)",
+            '                    cur_gen = cur_raw_gen if isinstance(cur_raw_gen, int) else 0',
+            '                    rotated = (cur_gen != addr_gen)',
+            '                    is_addr_rot = (not watch.was_accepted and (',
+            '                        _is_local_addr_rotation_error(error) or',
+            '                        (rotated and isinstance(error, (TimeoutError, OSError)))))',
+            '                    is_ask_drop = isinstance(error, (http.client.RemoteDisconnected,',
+            '                                                     ConnectionResetError))',
+            '                    if not (is_addr_rot or is_ask_drop or isinstance(error, (ConnectionRefusedError, TimeoutError))):',
+            '                        raise',
+            '                    if not (is_ask_drop or is_addr_rot) and watch.reached:',
+            '                        raise',
+            '                    now = time.monotonic()',
+            '                    if is_addr_rot and addr_rot_retries < 3 and now < hard_deadline:',
+            '                        addr_rot_retries += 1',
+            "                        pulsed = bool(self.looking.repulse_beacon('send_rotated'))",
+            '                        self.looking.keep_alive(watch.peer_key, 15.0)',
+            '                        retry_deadline = min(hard_deadline, max(retry_deadline, now + (12.0 if pulsed else 8.0)))',
+            "                        logging.info('local AWDL address rotated during connect (%s); retrying (%d/3, pulsed=%s)',",
+            '                                     error, addr_rot_retries, pulsed)',
+            '                        watch._connection = None',
+            '                        time.sleep(3.5 if pulsed else 1.8)',
+            '                        if watch.cancelled:',
+            '                            raise',
+            '                        fresh = self.looking.peer(watch.peer_key)',
+            '                        if fresh is not None:',
+            '                            peer = fresh',
+            '                        continue',
+            '                    if is_addr_rot:',
+            '                        raise',
+            '                    if is_ask_drop and ask_drops < 3 and now < retry_deadline:',
+            '                        ask_drops += 1',
+            "                        logging.info('receiver closed connection before /Ask response (%s); '",
+            "                                     'retrying (%d/3)', error or type(error).__name__, ask_drops)",
+            "                        pulsed = bool(self.looking.repulse_beacon('send_refused'))",
+            '                        if pulsed:',
+            '                            retry_deadline = min(hard_deadline, max(retry_deadline, now + 12.0))',
+            '                        self.looking.keep_alive(watch.peer_key, 6.0)',
+            '                        watch._connection = None',
+            '                        time.sleep(1.5)',
+            '                        if watch.cancelled:',
+            '                            raise',
+            '                        fresh = self.looking.peer(watch.peer_key)',
+            '                        if fresh is not None:',
+            '                            peer = fresh',
+            '                        continue',
+            '                    is_refused = isinstance(error, ConnectionRefusedError)',
+            '                    if is_refused and now < retry_deadline:',
+            "                        pulsed = bool(self.looking.repulse_beacon('send_refused'))",
+            '                        if pulsed:',
+            '                            retry_deadline = min(hard_deadline, max(retry_deadline, now + 12.0))',
+            '                        self.looking.keep_alive(watch.peer_key, 6.0)',
+            '                        time.sleep(1.5)',
+            '                        if watch.cancelled:',
+            '                            raise',
+            '                        fresh = self.looking.peer(watch.peer_key)',
+            '                        if fresh is not None:',
+            '                            peer = fresh',
+            '                        continue',
+            '                    if is_ask_drop:',
+            '                        raise',
+        ]),
+    ),
+    (
+        NL.join([
+            '        self.looking.receiving_for = self.incoming.receiving_for',
+            '        self.sending = Sending(events, self.settings, self.looking, self.looking.context)',
+            '        self.stopping = threading.Event()',
+            '        self.scope = None',
+            '        self._lock = threading.Lock()',
+        ]),
+        NL.join([
+            '        self.looking.receiving_for = self.incoming.receiving_for',
+            '        self.looking.sync_local_address = self.sync_local_address',
+            '        self.sending = Sending(events, self.settings, self.looking, self.looking.context)',
+            '        self.stopping = threading.Event()',
+            '        self.scope = None',
+            '        self._lock = threading.Lock()',
+            '        self._link_poll_lock = threading.Lock()',
+            '        self._link_current = None',
+            '        self._next_bind = 0.0',
+        ]),
+    ),
+    (
+        NL.join([
+            '    def _watch_link(self):',
+            '        current = None',
+            '        next_bind = 0.0',
+            '        while not self.stopping.is_set():',
+            '            found = self._found()',
+            '            if found != current:',
+            '                with self._lock:',
+            '                    self.receiving.stop()',
+            '                    self.scope = found[0] if found else None',
+            '                    self.looking.link(self.scope)',
+            '                current = found',
+            '                next_bind = 0.0',
+            "                self.events.say('link', up=bool(found))",
+            '            if found and not self.receiving.server and time.monotonic() >= next_bind:',
+            '                next_bind = time.monotonic() + BIND_RETRY_SECONDS',
+            '                self.receiving.start(*found)',
+            '            self.stopping.wait(LINK_POLL_SECONDS)',
+        ]),
+        NL.join([
+            '    def sync_local_address(self):',
+            '        """Synchronously reconcile same-ifIndex IPv6 rotation before/after connect."""',
+            '        if self.stopping.is_set() or self.loopback:',
+            '            return False',
+            '        with self._link_poll_lock:',
+            '            current = self._link_current',
+            '            if not current:',
+            '                return False',
+            '            found = self._found()',
+            '            if not found or found == current or found[0] != current[0]:',
+            '                return False',
+            '            with self._lock:',
+            '                # Update Browser self-filter BEFORE Announcer multicasts CACHE_FLUSH',
+            '                # from the new IPv6 so Winsock loopback never lists us as a peer.',
+            '                self.looking.on_local_address_changed(found[1])',
+            '                if not self.receiving.update_address(*found):',
+            '                    self._next_bind = 0.0',
+            '            self._link_current = found',
+            '            return True',
+            '',
+            '    def _watch_link(self):',
+            '        self._link_current = None',
+            '        self._next_bind = 0.0',
+            '        while not self.stopping.is_set():',
+            '            link_event = None',
+            '            to_start = None',
+            '            with self._link_poll_lock:',
+            '                found = self._found()',
+            '                current = self._link_current',
+            '                if found != current:',
+            '                    same_iface = bool(current and found and found[0] == current[0])',
+            '                    if same_iface:',
+            '                        with self._lock:',
+            '                            self.looking.on_local_address_changed(found[1])',
+            '                            if not self.receiving.update_address(*found):',
+            '                                self._next_bind = 0.0',
+            '                        self._link_current = found',
+            '                    else:',
+            '                        with self._lock:',
+            '                            self.receiving.stop()',
+            '                            self.scope = found[0] if found else None',
+            '                            self.looking.link(self.scope)',
+            '                        self._link_current = found',
+            '                        self._next_bind = 0.0',
+            '                        link_event = bool(found)',
+            '                if found and not self.receiving.server and time.monotonic() >= self._next_bind:',
+            '                    self._next_bind = time.monotonic() + BIND_RETRY_SECONDS',
+            '                    to_start = found',
+            '            if link_event is not None:',
+            "                self.events.say('link', up=link_event)",
+            '            if to_start is not None:',
+            '                self.receiving.start(*to_start)',
+            '                with self._link_poll_lock:',
+            '                    if (self._link_current and self._link_current != to_start',
+            '                            and self._link_current[0] == to_start[0]):',
+            '                        with self._lock:',
+            '                            self.receiving.update_address(*self._link_current)',
+            '            self.stopping.wait(LINK_POLL_SECONDS)',
+        ]),
+    ),
+], 'def on_local_address_changed(self, address=None):', 'same-ifIndex IPv6 rotation tolerance + live address sync')
+
+# Active-transfer TCP keepalive (SIO_KEEPALIVE_VALS) + 45 s /Upload read idle
+# timeout + clean disconnect handling (including Windows WSAENETRESET 10052 and
+# ssl.SSLError, without misreporting them as HTTP 507 storage failures).
+_hook('transfer.py', [
+    (
+        'READ_IDLE_TIMEOUT_SECONDS = 120  # nekodrop: survive an AWDL stall in a large upload' + NL,
+        'READ_IDLE_TIMEOUT_SECONDS = 120  # nekodrop: survive an AWDL stall in a large upload' + NL +
+        '# Tighter active-upload read idle timeout (aligned with iOS ~45 s AirDrop timeout)' + NL +
+        '# while READ_IDLE_TIMEOUT_SECONDS stays 120 s for idle keep-alive sockets.' + NL +
+        'UPLOAD_READ_IDLE_TIMEOUT_SECONDS = 45' + NL,
+    ),
+], 'UPLOAD_READ_IDLE_TIMEOUT_SECONDS = 45', 'active /Upload 45 s read idle timeout constant')
+
+_hook('receiver.py', [
+    (
+        'class HandshakeFailed(Exception):' + NL,
+        'UPLOAD_KEEPALIVE_IDLE_MS = 5000' + NL +
+        'UPLOAD_KEEPALIVE_INTERVAL_MS = 1500' + NL +
+        '_DISCONNECT_WINERRORS = frozenset({10050, 10051, 10052, 10053, 10054, 10057, 10058, 10065})' + NL +
+        '_DISCONNECT_ERRNOS = frozenset({' + NL +
+        "    getattr(errno, name, None) for name in (" + NL +
+        "        'ENETDOWN', 'ENETUNREACH', 'ENETRESET', 'ECONNABORTED'," + NL +
+        "        'ECONNRESET', 'ENOTCONN', 'ESHUTDOWN', 'EHOSTUNREACH'," + NL +
+        '    )' + NL +
+        '} - {None})' + NL +
+        '' + NL +
+        '' + NL +
+        'def _is_socket_disconnect(error):' + NL +
+        '    """True for network/TLS disconnect OSErrors including Windows WSAENETRESET (10052)."""' + NL +
+        '    if isinstance(error, (ConnectionError, ssl.SSLError)):' + NL +
+        '        return True' + NL +
+        "    if getattr(error, 'winerror', None) in _DISCONNECT_WINERRORS:" + NL +
+        '        return True' + NL +
+        "    return getattr(error, 'errno', None) in _DISCONNECT_ERRNOS" + NL +
+        '' + NL +
+        '' + NL +
+        'def _set_tcp_keepalive(sock, enable, idle_ms=UPLOAD_KEEPALIVE_IDLE_MS,' + NL +
+        '                       interval_ms=UPLOAD_KEEPALIVE_INTERVAL_MS):' + NL +
+        '    """Toggle kernel TCP keepalive probes during an active /Upload."""' + NL +
+        '    try:' + NL +
+        "        if hasattr(socket, 'SIO_KEEPALIVE_VALS') and hasattr(sock, 'ioctl'):" + NL +
+        '            vals = (1, int(idle_ms), int(interval_ms)) if enable else (0, 0, 0)' + NL +
+        '            sock.ioctl(socket.SIO_KEEPALIVE_VALS, vals)' + NL +
+        "        elif hasattr(sock, 'setsockopt'):" + NL +
+        '            sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1 if enable else 0)' + NL +
+        '    except (OSError, TypeError, ValueError):' + NL +
+        '        pass' + NL +
+        '' + NL +
+        '' + NL +
+        'class HandshakeFailed(Exception):' + NL,
+    ),
+    (
+        '    def upload_failed(self, token, reason):' + NL +
+        '        pass' + NL,
+        '    def upload_failed(self, token, reason):' + NL +
+        '        pass' + NL +
+        '' + NL +
+        '    def discovered(self, address):' + NL +
+        '        pass' + NL,
+    ),
+    (
+        '        if isinstance(sys.exc_info()[1], (ConnectionError, ssl.SSLEOFError, HandshakeFailed)):' + NL,
+        '        exc = sys.exc_info()[1]' + NL +
+        '        if isinstance(exc, HandshakeFailed) or _is_socket_disconnect(exc):' + NL,
+    ),
+    (
+        NL.join([
+            "        if self.path == '/Discover':",
+            '            status_code = 200 if nekodrop_identity.is_contact(sender_record) else 100',
+            '            self.answer(self.identity_plist(status_code=status_code))',
+        ]),
+        NL.join([
+            "        if self.path == '/Discover':",
+            "            cb = getattr(self.server.watcher, 'discovered', None)",
+            '            if callable(cb):',
+            '                cb(self.client_address[0])',
+            '            status_code = 200 if nekodrop_identity.is_contact(sender_record) else 100',
+            '            self.answer(self.identity_plist(status_code=status_code))',
+        ]),
+    ),
+    (
+        NL.join([
+            '        deadline = transfer.ReadDeadline()',
+            '        plan = None',
+            '        refused = None',
+            '        try:',
+        ]),
+        NL.join([
+            '        deadline = transfer.ReadDeadline()',
+            '        deadline.idle_seconds = min(transfer.READ_IDLE_TIMEOUT_SECONDS, transfer.UPLOAD_READ_IDLE_TIMEOUT_SECONDS)',
+            '        plan = None',
+            '        refused = None',
+            '        disconnected = None',
+            '        try:',
+            '            try:',
+            '                self.request.settimeout(deadline.idle_seconds)',
+            '            except OSError:',
+            '                pass',
+            '            _set_tcp_keepalive(self.request, True)',
+        ]),
+    ),
+    (
+        NL.join([
+            '        except transfer.RequestBodyError as error:',
+            '            refused = error.status, str(error)',
+            '        except OSError as error:',
+            "            refused = 507, f'storage failed: {error}'",
+            '        except Exception as error:',
+            "            refused = 422, f'upload is not a valid bounded DVZip archive: {error}'",
+            '        finally:',
+            '            if bind_abort:',
+            '                bind_abort(token, None)',
+            '            transfer.UPLOAD_SLOTS.release()',
+            "            if not getattr(token, 'cancelled', False):",
+            '                try:',
+            '                    self.request.settimeout(transfer.READ_IDLE_TIMEOUT_SECONDS)',
+            '                except OSError:',
+            '                    pass',
+            "        if getattr(token, 'cancelled', False):",
+            "            logging.info('upload %s: cancelled locally', tid)",
+            "            watcher.upload_failed(token, 'cancelled')",
+            '            self.close_connection = True',
+            '            return',
+            '        if refused:',
+            '            watcher.upload_failed(token, refused[1])',
+            '            self.reject(*refused)',
+            '            return',
+        ]),
+        NL.join([
+            '        except transfer.RequestBodyError as error:',
+            '            refused = error.status, str(error)',
+            '        except OSError as error:',
+            '            if _is_socket_disconnect(error):',
+            "                disconnected = f'upload {tid}: connection lost ({error})'",
+            '            else:',
+            "                refused = 507, f'storage failed: {error}'",
+            '        except Exception as error:',
+            "            refused = 422, f'upload is not a valid bounded DVZip archive: {error}'",
+            '        finally:',
+            '            if bind_abort:',
+            '                bind_abort(token, None)',
+            '            transfer.UPLOAD_SLOTS.release()',
+            '            _set_tcp_keepalive(self.request, False)',
+            "            if not getattr(token, 'cancelled', False):",
+            '                try:',
+            '                    self.request.settimeout(transfer.READ_IDLE_TIMEOUT_SECONDS)',
+            '                except OSError:',
+            '                    pass',
+            "        if getattr(token, 'cancelled', False):",
+            "            logging.info('upload %s: cancelled locally', tid)",
+            "            watcher.upload_failed(token, 'cancelled')",
+            '            self.close_connection = True',
+            '            return',
+            '        if disconnected:',
+            "            logging.warning('%s aborted: %s', self.path, disconnected)",
+            '            watcher.upload_failed(token, disconnected)',
+            '            self.close_connection = True',
+            '            return',
+            '        if refused:',
+            '            watcher.upload_failed(token, refused[1])',
+            '            self.reject(*refused)',
+            '            return',
+        ]),
+    ),
+], 'def _is_socket_disconnect(', 'upload TCP keepalive + 45 s idle timeout + clean disconnect + /Discover hook')
+
+_hook('sender.py', [
+    (
+        NL.join([
+            '            for opt in ((socket.IPPROTO_TCP, socket.TCP_NODELAY, 1),',
+            '                        (socket.SOL_SOCKET, socket.SO_SNDBUF, 4 * 1024 * 1024),',
+            '                        (socket.SOL_SOCKET, socket.SO_RCVBUF, 4 * 1024 * 1024)):',
+            '                try:',
+            '                    sock.setsockopt(*opt)',
+            '                except OSError:',
+            '                    pass',
+        ]),
+        NL.join([
+            '            for opt in ((socket.IPPROTO_TCP, socket.TCP_NODELAY, 1),',
+            '                        (socket.SOL_SOCKET, socket.SO_SNDBUF, 4 * 1024 * 1024),',
+            '                        (socket.SOL_SOCKET, socket.SO_RCVBUF, 4 * 1024 * 1024)):',
+            '                try:',
+            '                    sock.setsockopt(*opt)',
+            '                except OSError:',
+            '                    pass',
+            "            if hasattr(socket, 'SIO_KEEPALIVE_VALS') and hasattr(sock, 'ioctl'):",
+            '                try:',
+            '                    sock.ioctl(socket.SIO_KEEPALIVE_VALS, (1, 8000, 2000))',
+            '                except (OSError, TypeError, ValueError):',
+            '                    pass',
+        ]),
+    ),
+], 'SIO_KEEPALIVE_VALS, (1, 8000, 2000)', 'outbound /Ask and /Upload kernel TCP keepalive')
+
+# Hidden-window inbound discovery guard: when Looking is OFF (window closed) and
+# a peer repeats _airdrop._tcp.local mDNS queries across >= 0.30 s without
+# connecting to our receiver port (filtering initial 5-50 ms mDNSResponder bursts
+# and suppressing during active receive, pending /Ask, or outbound send), schedule
+# one staggered multicast+unicast mDNS repeat and one bounded 3.8 s unicast TCP
+# probe (no BLE) so awdld's black-hole watchdog can heal an idle Apple N1 black
+# hole and sync the rotated AAAA even when the user never opens the send window.
+_hook('engine.py', [
+    (
+        'BEACON_RESUME_AFTER_S = 5.0  # nekodrop: quiet time before it comes back' + NL,
+        'BEACON_RESUME_AFTER_S = 5.0  # nekodrop: quiet time before it comes back' + NL +
+        'INBOUND_QUERY_MIN_GAP_S = 0.30' + NL +
+        'INBOUND_QUERY_WINDOW_S = 10.0' + NL +
+        'INBOUND_CONNECT_FRESH_S = 10.0' + NL +
+        'INBOUND_REANNOUNCE_COOLDOWN_S = 4.0' + NL +
+        'INBOUND_BH_PROBE_COOLDOWN_S = 15.0' + NL +
+        'INBOUND_BH_PROBE_TIMEOUT_S = 3.8' + NL +
+        'INBOUND_BH_MAX_CONCURRENT = 2' + NL +
+        'INBOUND_PEER_CACHE_MAX = 64' + NL,
+    ),
+    (
+        "        self._keys = (f'r{number}' for number in itertools.count(1))" + NL,
+        "        self._keys = (f'r{number}' for number in itertools.count(1))" + NL +
+        '        self.on_inbound_connect = lambda address: None' + NL,
+    ),
+    (
+        NL.join([
+            '    def asked(self, ask, address, left):',
+            '        urls = transfer.extract_web_links(ask)',
+        ]),
+        NL.join([
+            '    def discovered(self, address):',
+            '        try:',
+            '            self.on_inbound_connect(address)',
+            '        except Exception:',
+            '            pass',
+            '',
+            '    def asked(self, ask, address, left):',
+            '        try:',
+            '            self.on_inbound_connect(address)',
+            '        except Exception:',
+            '            pass',
+            '        urls = transfer.extract_web_links(ask)',
+        ]),
+    ),
+    (
+        NL.join([
+            '    def receiving_for(self):',
+            '        """Seconds since files started coming in, or None when none are."""',
+            '        with self._lock:',
+            '            if not self._active or self._receiving_since is None:',
+            '                return None',
+            '            return time.monotonic() - self._receiving_since',
+        ]),
+        NL.join([
+            '    def receiving_for(self):',
+            '        """Seconds since files started coming in, or None when none are."""',
+            '        with self._lock:',
+            '            if not self._active or self._receiving_since is None:',
+            '                return None',
+            '            return time.monotonic() - self._receiving_since',
+            '',
+            '    def is_busy(self):',
+            '        """True while an /Ask prompt is awaiting user answer or an upload is streaming."""',
+            '        with self._lock:',
+            '            return bool(self._active or self._waiting)',
+        ]),
+    ),
+    (
+        NL.join([
+            '    def cancel(self, key):',
+            '        with self._lock:',
+            '            watch = self._watches.get(key)',
+            '        if watch:',
+            '            watch.cancel()',
+        ]),
+        NL.join([
+            '    def has_active(self):',
+            '        """True while any outbound transfer is active (even if window was closed)."""',
+            '        with self._lock:',
+            '            return bool(self._watches)',
+            '',
+            '    def cancel(self, key):',
+            '        with self._lock:',
+            '            watch = self._watches.get(key)',
+            '        if watch:',
+            '            watch.cancel()',
+        ]),
+    ),
+    (
+        NL.join([
+            '        self.announcer = None',
+            '        self.beacon = None  # nekodrop: advertised while receiving',
+            '        self._said = None',
+        ]),
+        NL.join([
+            '        self.announcer = None',
+            '        self.beacon = None  # nekodrop: advertised while receiving',
+            '        self._said = None',
+            '        self.is_looking = lambda: False',
+            '        self.has_active_transfer = lambda: False',
+            '        self.sync_local_address = lambda: False',
+            '        self._inbound_lock = threading.Lock()',
+            '        self._last_peer_connect = {}',
+            '        self._query_times = {}',
+            '        self._last_reannounce = {}',
+            '        self._last_bh_probe = {}',
+            '        self._bh_probing = set()',
+            '        self._inbound_stop = threading.Event()',
+        ]),
+    ),
+    (
+        NL.join([
+            '                self.announcer = mdns.Announcer(',
+            "                    mdns.Service(receiver.SERVICE_TYPE, service_id, f'{service_id}.local',",
+            "                                 address, self.settings.port, f'flags={self.settings.flags}'),",
+            '                    index)',
+            '                self.announcer.start()',
+        ]),
+        NL.join([
+            '                with self._inbound_lock:',
+            '                    self._inbound_stop.set()',
+            '                    self._inbound_stop = threading.Event()',
+            '                    self._last_peer_connect.clear()',
+            '                    self._query_times.clear()',
+            '                    self._last_reannounce.clear()',
+            '                    self._last_bh_probe.clear()',
+            '                self.announcer = mdns.Announcer(',
+            "                    mdns.Service(receiver.SERVICE_TYPE, service_id, f'{service_id}.local',",
+            "                                 address, self.settings.port, f'flags={self.settings.flags}'),",
+            '                    index)',
+            '                self.announcer.on_query = self._on_mdns_query',
+            '                self.announcer.start()',
+        ]),
+    ),
+    (
+        NL.join([
+            '    def stop(self, reason=None):',
+            '        if self.beacon:',
+        ]),
+        NL.join([
+            '    @staticmethod',
+            '    def _canon_ip(address):',
+            '        ip = mdns._parse_ipv6(address)',
+            '        if ip is not None:',
+            '            return str(ip)',
+            "        return str(address or '').split('%')[0].strip().lower()",
+            '',
+            '    @staticmethod',
+            '    def _prune_peer_map(mapping, now, ttl):',
+            '        if len(mapping) < INBOUND_PEER_CACHE_MAX:',
+            '            return',
+            '        for k in [k for k, t in list(mapping.items()) if now - t > ttl]:',
+            '            mapping.pop(k, None)',
+            '        while len(mapping) >= INBOUND_PEER_CACHE_MAX:',
+            '            oldest = min(mapping, key=mapping.get)',
+            '            mapping.pop(oldest, None)',
+            '',
+            '    def note_inbound_connect(self, address):',
+            '        norm = self._canon_ip(address)',
+            '        if not norm:',
+            '            return',
+            '        now = time.monotonic()',
+            '        with self._inbound_lock:',
+            '            self._prune_peer_map(self._last_peer_connect, now, INBOUND_CONNECT_FRESH_S * 3)',
+            '            self._last_peer_connect[norm] = now',
+            '            self._query_times.pop(norm, None)',
+            '            self._last_reannounce.pop(norm, None)',
+            '            self._last_bh_probe.pop(norm, None)',
+            '',
+            '    def _on_mdns_query(self, sender_ip, asked):',
+            '        stop_ev = self._inbound_stop',
+            '        if stop_ev.is_set() or self.has_active_transfer():',
+            '            return',
+            '        if not any(name == receiver.SERVICE_TYPE or rtype in (mdns.TYPE_PTR, mdns.TYPE_SRV, mdns.TYPE_TXT, mdns.TYPE_AAAA) for name, rtype in asked):',
+            '            return',
+            '        norm = self._canon_ip(sender_ip)',
+            '        if not norm:',
+            '            return',
+            '        now = time.monotonic()',
+            '        do_reannounce = False',
+            '        do_probe = False',
+            '        scope = self.settings.interface_index',
+            '        ann = self.announcer',
+            '        with self._inbound_lock:',
+            '            stop_ev = self._inbound_stop',
+            '            if stop_ev.is_set():',
+            '                return',
+            "            if now - self._last_peer_connect.get(norm, float('-inf')) < INBOUND_CONNECT_FRESH_S:",
+            '                return',
+            '            first_q = self._query_times.get(norm)',
+            '            self._prune_peer_map(self._query_times, now, INBOUND_QUERY_WINDOW_S * 3)',
+            '            if first_q is None or (now - first_q) > INBOUND_QUERY_WINDOW_S:',
+            '                self._query_times[norm] = now',
+            '                return',
+            '            if (now - first_q) < INBOUND_QUERY_MIN_GAP_S:',
+            '                return',
+            '            self._query_times[norm] = now',
+            "            if now - self._last_reannounce.get(norm, float('-inf')) >= INBOUND_REANNOUNCE_COOLDOWN_S:",
+            '                self._prune_peer_map(self._last_reannounce, now, INBOUND_REANNOUNCE_COOLDOWN_S * 2)',
+            '                self._last_reannounce[norm] = now',
+            '                do_reannounce = True',
+            '            if (not self.is_looking() and norm not in self._bh_probing',
+            '                    and len(self._bh_probing) < INBOUND_BH_MAX_CONCURRENT',
+            "                    and now - self._last_bh_probe.get(norm, float('-inf')) >= INBOUND_BH_PROBE_COOLDOWN_S",
+            '                    and scope):',
+            '                self._prune_peer_map(self._last_bh_probe, now, INBOUND_BH_PROBE_COOLDOWN_S * 2)',
+            '                self._bh_probing.add(norm)',
+            '                self._last_bh_probe[norm] = now',
+            '                do_probe = True',
+            '        if do_reannounce and ann is not None and not stop_ev.is_set():',
+            '            u_target = (norm, mdns.PORT, 0, scope) if scope else None',
+            '            ann.schedule_reannounce(0.13, unicast_target=u_target)',
+            '        if do_probe:',
+            '            threading.Thread(target=self._probe_inbound_blackhole, args=(norm, scope, stop_ev, ann),',
+            "                             name='inbound-bh-probe', daemon=True).start()",
+            '',
+            '    def _probe_inbound_blackhole(self, peer_ip, scope, stop_ev=None, ann=None):',
+            "        logging.info('inbound guard: %s repeated mDNS queries while idle; checking unicast reachability', peer_ip)",
+            '        if stop_ev is None:',
+            '            stop_ev = self._inbound_stop',
+            '        sock = None',
+            '        need_sync = False',
+            '        try:',
+            '            if stop_ev.is_set() or self.is_looking() or self.has_active_transfer():',
+            '                return',
+            '            sock = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)',
+            '            sock.settimeout(INBOUND_BH_PROBE_TIMEOUT_S)',
+            '            sock.connect((peer_ip, 8770, 0, scope))',
+            "            logging.info('inbound guard: %s reachable (tcp:8770 open)', peer_ip)",
+            '        except ConnectionRefusedError:',
+            "            logging.info('inbound guard: %s reachable (tcp:8770 refused/RST)', peer_ip)",
+            '        except TimeoutError:',
+            '            need_sync = True',
+            "            logging.info('inbound guard: %s timed out after %.1fs (watchdog may have rotated MAC)', peer_ip, INBOUND_BH_PROBE_TIMEOUT_S)",
+            '        except OSError as error:',
+            '            if _is_local_addr_rotation_error(error):',
+            '                need_sync = True',
+            "                logging.info('inbound guard: local address rotated during probe of %s (%s)', peer_ip, error)",
+            '            else:',
+            "                logging.info('inbound guard: probe of %s ended (%s)', peer_ip, error)",
+            '        finally:',
+            '            if sock is not None:',
+            '                with contextlib.suppress(OSError):',
+            '                    sock.close()',
+            '            with self._inbound_lock:',
+            '                self._bh_probing.discard(peer_ip)',
+            '        if need_sync and not stop_ev.is_set() and not self.has_active_transfer():',
+            "            sync_fn = getattr(self, 'sync_local_address', None)",
+            '            if callable(sync_fn):',
+            '                sync_fn()',
+            '            cur_ann = self.announcer',
+            '            if cur_ann is not None and (ann is None or cur_ann is ann) and not stop_ev.is_set():',
+            '                u_target = (peer_ip, mdns.PORT, 0, scope) if scope else None',
+            '                cur_ann.schedule_reannounce(0.45, unicast_target=u_target)',
+            '',
+            '    def stop(self, reason=None):',
+            '        with self._inbound_lock:',
+            '            self._inbound_stop.set()',
+            '            self._last_peer_connect.clear()',
+            '            self._query_times.clear()',
+            '            self._last_reannounce.clear()',
+            '            self._last_bh_probe.clear()',
+            '        if self.beacon:',
+        ]),
+    ),
+    (
+        NL.join([
+            '        self.looking.sync_local_address = self.sync_local_address',
+            '        self.sending = Sending(events, self.settings, self.looking, self.looking.context)',
+        ]),
+        NL.join([
+            '        self.looking.sync_local_address = self.sync_local_address',
+            '        self.sending = Sending(events, self.settings, self.looking, self.looking.context)',
+            '        self.incoming.on_inbound_connect = self.receiving.note_inbound_connect',
+            '        self.receiving.is_looking = self.looking.wanted.is_set',
+            '        self.receiving.has_active_transfer = lambda: self.incoming.is_busy() or self.sending.has_active()',
+            '        self.receiving.sync_local_address = self.sync_local_address',
+        ]),
+    ),
+], 'unicast_target=u_target', 'hidden-window inbound mDNS re-announce + Apple N1 black-hole unicast check')

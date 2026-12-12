@@ -22,6 +22,7 @@ static class ProtocolHostSelfTest
         public void SendFiles(string id, string peer, IReadOnlyList<string> files) => Calls.Add($"files {peer}");
         public void SendUrls(string id, string peer, IReadOnlyList<string> urls) => Calls.Add($"urls {peer}");
         public void SetRadioYield(bool yield) => Calls.Add("yield " + yield);
+        public void NotifyServiceState(JsonObject state) => Calls.Add("state " + (string?)state["radio"]);
         public void Dispose() { Disposed = true; Log?.Invoke(name + " disposed"); }
         public void Raise(JsonObject o) => Event?.Invoke(o);
     }
@@ -71,8 +72,10 @@ static class ProtocolHostSelfTest
         Check(host.Send("y", "b:peer", ["f"], urls: false) && events.Contains(("b", "send")), "send to an unloaded protocol reports failure");
         Check(host.IsUntrustedRequest("br:1") && !host.IsUntrustedRequest("ar:1"), "untrusted names follow the spec");
         bReady = true;
+        host.NotifyServiceState(new JsonObject { ["radio"] = "on" });
+        Check(a.Calls.Contains("state on"), "service state reaches live engines");
         host.Apply(s);
-        Check(created.ContainsKey("b"), "a requirement that appears later is noticed on the next apply");
+        Check(created.ContainsKey("b") && created["b"].Calls.Contains("state on"), "a requirement that appears later is noticed on the next apply and receives cached service state");
 
         created["a"].Raise(new JsonObject { ["event"] = "peer" });
         Check(events.Contains(("a", "peer")), "engine events reach the host with the protocol name");

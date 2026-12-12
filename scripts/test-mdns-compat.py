@@ -289,6 +289,85 @@ class SelfLoopbackFilter(unittest.TestCase):
             self.assertEqual(browser.heard, 1)
             self.assertEqual(located, {peer_service.instance_name: ('fe80::2', 8771)})
 
+    def test_announcer_update_address_rotates_aaaa_and_self_filter(self):
+        svc = mdns.Service('_airdrop._tcp.local', '0a1b2c3d4e5f', HOST, ADDRESS, 8770, 'flags=1019')
+        new_addr = ipaddress.IPv6Address('fe80::7ccc:11ff:fe22:3344')
+        with patch.object(mdns, 'open_socket') as open_socket:
+            announcer = mdns.Announcer(svc, 7)
+            self.addCleanup(announcer.stop)
+            sock = open_socket.return_value
+            announcer._mdns_retry_at = 999999.0  # transient backoff cleared on confirmed new IPv6
+            announcer.update_address(f'{new_addr}%7')
+
+            self.assertEqual(svc.address, new_addr)
+            self.assertIsNone(announcer._mdns_retry_at)
+            self.assertEqual(sock.sendto.call_count, 1)
+            sent_pkt, sent_target = sock.sendto.call_args.args
+            self.assertEqual(sent_target, (mdns.GROUP, mdns.PORT, 0, 7))
+            answers, _ = sections(sent_pkt)
+            aaaa = [rec for rec in answers if rec[1] == mdns.TYPE_AAAA]
+            self.assertEqual(aaaa, [(HOST, mdns.TYPE_AAAA, mdns.CLASS_IN | mdns.CACHE_FLUSH,
+                                     mdns.TTL_HOST, new_addr.packed)])
+
+            # After rotation, queries from the NEW own IPv6 must be ignored as self-loopback.
+            sock.recvfrom.return_value = (
+                mdns.query([(svc.type_name, mdns.TYPE_PTR)]),
+                (f'{new_addr}%7', mdns.PORT, 0, 7),
+            )
+            self.assertFalse(announcer._asked())
+
+    def test_browser_update_own_address_filters_rotated_self_loopback(self):
+        rotated_addr = ipaddress.IPv6Address('fe80::7ccc:11ff:fe22:3344')
+        rotated_self = mdns.Service('_airdrop._tcp.local', '0a1b2c3d4e5f', HOST,
+                                    rotated_addr, 8771, 'flags=1019')
+        peer_service = mdns.Service('_airdrop._tcp.local', '112233445566',
+                                    '112233445566.local', 'fe80::2', 8771, 'flags=1019')
+        incoming = [
+            (rotated_self.response(), (f'{rotated_addr}%7', mdns.PORT, 0, 7)),
+            (peer_service.response(), ('fe80::2%7', mdns.PORT, 0, 7)),
+        ]
+        with patch.object(mdns, 'open_socket') as open_socket, \
+                patch.object(mdns.netif, 'link_local_address', return_value=str(ADDRESS)):
+            browser = mdns.Browser('_airdrop._tcp.local', 7)
+            browser.update_own_address(f'{rotated_addr}%7')
+            sock = open_socket.return_value
+            sock.recvfrom.side_effect = lambda _: incoming.pop(0)
+
+            self.assertEqual(browser.poll(), {})
+            self.assertEqual(browser.heard, 0)
+            located = browser.poll()
+            self.assertEqual(browser.heard, 1)
+            self.assertEqual(located, {peer_service.instance_name: ('fe80::2', 8771)})
+
+    def test_browser_update_own_address_purges_pre_sync_self_loopback(self):
+        rotated_addr = ipaddress.IPv6Address('fe80::7ccc:11ff:fe22:3344')
+        peer_service = mdns.Service('_airdrop._tcp.local', '112233445566',
+                                    '112233445566.local', 'fe80::2', 8771, 'flags=1019')
+        # Before Engine detects the IPv6 swap, Announcer's periodic packet goes out
+        # from the new source IPv6 while carrying the old AAAA record.
+        incoming = [
+            (SERVICE.response(), (f'{rotated_addr}%7', mdns.PORT, 0, 7)),
+            (peer_service.response(), ('fe80::2%7', mdns.PORT, 0, 7)),
+        ]
+        with patch.object(mdns, 'open_socket') as open_socket, \
+                patch.object(mdns.netif, 'link_local_address', return_value=str(ADDRESS)):
+            browser = mdns.Browser('_airdrop._tcp.local', 7)
+            sock = open_socket.return_value
+
+            def recv(_):
+                if incoming:
+                    return incoming.pop(0)
+                raise TimeoutError()
+
+            sock.recvfrom.side_effect = recv
+            self.assertIn(SERVICE.instance_name, browser.poll())
+            self.assertIn(peer_service.instance_name, browser.poll())
+            # Once Engine rotates the self-filter, the pre-sync ghost self-entry is purged
+            # while the real remote peer stays untouched.
+            browser.update_own_address(f'{rotated_addr}%7')
+            located = browser.poll()
+            self.assertEqual(located, {peer_service.instance_name: ('fe80::2', 8771)})
+
 
 if __name__ == '__main__':
     unittest.main()

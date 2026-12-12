@@ -39,7 +39,8 @@ static class ModuleSandboxSelfTest
               !ModuleFirewall.IsOutside("255.255.255.255"), "the firewall rule leaves local addresses alone");
         Check(!ModuleFirewall.KeepsToLan("org.example.never-installed"), "no rule, no wider network");
         Check(ModuleSandbox.Capabilities(p => p == PluginPermissions.Wifi).Single().StartsWith("S-1-15-3-1024-"), "wifi has its capability");
-        Check(ModuleSandbox.Capabilities(p => p is PluginPermissions.Bluetooth or PluginPermissions.ClipboardRead).Length == 0, "what nekodrop does for a module opens nothing in the sandbox");
+        Check(ModuleSandbox.Capabilities(p => p is PluginPermissions.Bluetooth or PluginPermissions.ClipboardRead or PluginPermissions.ServiceState or PluginPermissions.NetworkEvents).Length == 0, "what nekodrop does for a module opens nothing in the sandbox");
+        Check(ModuleSandbox.Capabilities(p => p == PluginPermissions.SendUrls).SequenceEqual(["S-1-15-3-3"]), "send-urls gets the local network only");
         var denyFolder = ModuleSettings.Folder;
         ModuleSettings.Folder = Path.Combine(Path.GetTempPath(), "nekodrop-permissions-selftest-" + Environment.ProcessId);
         try

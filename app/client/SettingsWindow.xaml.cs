@@ -919,12 +919,13 @@ public partial class SettingsWindow : Window
         }
 
         XiaomiSystemSendButton.IsEnabled = false;
+        XiaomiLyraEndpoint? phone = null;
         try
         {
             XiaomiSystemSendHint.Text = L.T("mx.lyra.discovering");
             XiaomiSystemSendHint.SetResourceReference(TextBlock.ForegroundProperty, "Text2");
             var devices = await XiaomiLyraDiscovery.DiscoverAsync(TimeSpan.FromSeconds(4));
-            var phone = devices
+            phone = devices
                 .Where(item => item.DeviceType is not 4 and not 21)
                 .OrderBy(item => item.DeviceType == 1 ? 0 : 1)
                 .ThenBy(item => item.Name)
@@ -950,12 +951,14 @@ public partial class SettingsWindow : Window
                 }
                 ShowLyraProgress(update, phone.Name);
             });
+            A.RecordOutgoing(dlg.FileNames, phone.Name, "done", "");
             XiaomiSystemSendHint.Text = L.F("mx.lyra.sent", dlg.FileNames.Length, phone.Name);
             XiaomiSystemSendHint.SetResourceReference(TextBlock.ForegroundProperty, "Success");
             ShowXiaomiLyraStatus();
         }
         catch (Exception error)
         {
+            if (phone is not null) A.RecordOutgoing(dlg.FileNames, phone.Name, "failed", error.Message);
             XiaomiSystemSendHint.Text = L.F("mx.lyra.failed", error.Message);
             XiaomiSystemSendHint.SetResourceReference(TextBlock.ForegroundProperty, "Error");
             App.EngineLog("xiaomi lyra send: " + error.GetType().Name + ": " + error.Message);

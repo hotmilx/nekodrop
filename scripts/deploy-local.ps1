@@ -12,11 +12,11 @@ try {
   Copy-Item "$repo\build\stage\NekoDropService.exe" "$Target\" -Force
   # The client and the AirDrop engine too; the user's client is started again afterwards.
   Get-Process nekodrop -ErrorAction SilentlyContinue | Stop-Process -Force
-  Get-CimInstance Win32_Process -Filter "Name='python.exe'" | Where-Object { $_.ExecutablePath -like "$Target*" } |
+  Get-CimInstance Win32_Process -Filter "Name='nekodrop-airdrop.exe'" | Where-Object { $_.ExecutablePath -like "$Target*" } |
     ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
   Start-Sleep 1
   Copy-Item "$repo\build\stage\nekodrop.exe" "$Target\" -Force
-  Copy-Item "$repo\build\stage\airdrop\*.py" "$Target\airdrop\" -Force
+  Copy-Item "$repo\build\stage\nekodrop-airdrop.exe" "$Target\" -Force
   # The receiver's spare ports (8772-8779) beside 8771.
   Get-NetFirewallRule -DisplayName 'nekodrop AirDrop receiver' -ErrorAction SilentlyContinue |
     Set-NetFirewallRule -LocalPort 8771-8779

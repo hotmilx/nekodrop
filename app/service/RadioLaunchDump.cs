@@ -31,16 +31,15 @@ static class RadioLaunchDump
         {
             yield return $"{p.VendorId}:{p.DeviceId} {p.FamilyName} supported={CardCatalog.SupportedOptions(p)}";
             foreach (var ch in new[] { 6, 44, 149, 36 })
-            foreach (var kernel in new[] { false, true })
             foreach (var country in new[] { "", "US", "ZZ" })
             foreach (var sta in new string?[] { null, "sta.conf" })
             for (int bits = 0; bits < 16; bits++)
             foreach (var sof in new[] { false, true })
             {
-                var l = CardCatalog.BuildRadioLaunch(p, ch, kernel, country, sta, aggregate: true,
+                var l = CardCatalog.BuildRadioLaunch(p, ch, country, sta, aggregate: true,
                     fastUnlock: (bits & 1) != 0, coexPlan: (bits & 2) != 0, btCoexBalanced: (bits & 4) != 0,
                     highThroughput: (bits & 8) != 0, ax201SofChannel149Test20MHz: sof);
-                yield return $"  ch{ch} k{(kernel ? 1 : 0)} c{country} s{(sta is null ? 0 : 1)} b{bits} sof{(sof ? 1 : 0)}: " +
+                yield return $"  ch{ch} c{country} s{(sta is null ? 0 : 1)} b{bits} sof{(sof ? 1 : 0)}: " +
                              $"{l.ExeName} {string.Join(' ', l.Args)} he80={l.AwdlHe80Override?.ToString() ?? "-"}";
             }
         }

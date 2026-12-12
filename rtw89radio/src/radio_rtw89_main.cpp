@@ -11,7 +11,7 @@
 #include "rtw8922a.h"
 #include "rtw89_awdl_ba.h"
 #include "rtw89_radiotap.h"
-#include "../../mtkradio/src/rx_ba_reorder.h"
+#include "rx_ba_reorder.h"
 
 #include <algorithm>
 #include <array>

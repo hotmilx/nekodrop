@@ -467,6 +467,99 @@ internal static class PluginSelfTest
         if (File.Exists(sample))
             try { Check(PluginManifest.Parse(File.ReadAllText(sample)).Id == "org.nekodrop.sample.folder-drop", "sample plugin id"); }
             catch (FormatException ex) { Check(false, "sample plugin: " + ex.Message); }
+
+        // api 3 (NPP-User v3): integration kind, capabilities, dynamic-network, service-state, send-urls, radio-yield.
+        var v3Json = """
+        {
+          "api": 3,
+          "id": "org.example.v3",
+          "name": "V3 Bridge",
+          "version": "1.0.0",
+          "kind": "integration",
+          "category": "integration",
+          "entry": { "type": "python", "script": "bridge.py" },
+          "permissions": ["send-files", "send-urls", "service-state", "network-events"],
+          "capabilities": ["send-urls", "dynamic-network", "radio-yield"]
+        }
+        """;
+        var v3 = PluginManifest.Parse(v3Json);
+        Check(v3.Api == 3 && v3.Kind == "integration" && v3.Has(PluginPermissions.ServiceState) &&
+              v3.Has(PluginPermissions.SendUrls) && v3.Has(PluginPermissions.NetworkEvents) &&
+              v3.HasCapability(PluginCapabilities.DynamicNetwork) && v3.HasCapability(PluginCapabilities.RadioYield),
+              "api 3 manifest parses integration kind, permissions, and capabilities");
+        Check(Rejects(v3Json.Replace("\"api\": 3", "\"api\": 2")), "api 2 rejects integration kind / v3 fields");
+        Check(Rejects(v2Json.Replace("\"notify\"", "\"service-state\"")), "api 2 rejects v3-only permissions");
+        Check(Rejects(v2Json.Replace("\"kind\"", "\"capabilities\": [\"radio-yield\"], \"kind\"")), "api 2 rejects capabilities");
+        Check(Rejects(v3Json.Replace("\"radio-yield\"", "\"teleport\"")), "api 3 rejects unknown capability");
+
+        var v3Workers = new List<FakeWorker>();
+        (string, int)? v3Lan = null;
+        using (var ev3 = new PluginBridgeEngine(v3, Path.GetTempPath())
+        {
+            TestLauncherProvider = () => ("test", []),
+            TestAddressProvider = () => v3Lan,
+            TestWorkerFactory = (_, _) => { var w = new FakeWorker(); v3Workers.Add(w); return w; },
+        })
+        {
+            var settings = new Settings();
+            ev3.Apply(settings);
+            Check(v3Workers.Count == 1, "api 3 integration plugin runs without LAN");
+            v3Lan = ("192.168.1.5", 24);
+            ev3.Apply(settings);
+            v3Lan = ("10.0.0.7", 16);
+            ev3.Apply(settings);
+            Check(v3Workers.Count == 1 && !v3Workers[0].HasExited &&
+                  v3Workers[0].Lines.Any(l => l.Contains("\"do\":\"network\"") && l.Contains("\"address\":\"10.0.0.7\"") && l.Contains("\"prefix\":16")),
+                  "api 3 dynamic-network pushes in-place update without restarting worker");
+
+            // service-state must sanitize sensitive Wi-Fi fields (known/networks/ssid).
+            ev3.NotifyServiceState(new JsonObject
+            {
+                ["radio"] = "on",
+                ["mode"] = "concurrent",
+                ["effectiveMode"] = "concurrent",
+                ["channel"] = 149,
+                ["wifi"] = "connected",
+                ["stationTapId"] = "{11111111-2222-3333-4444-555555555555}",
+                ["ssid"] = "TopSecretWiFi",
+                ["known"] = new JsonArray("HomeNet"),
+                ["networks"] = new JsonArray(new JsonObject { ["ssid"] = "CorpWiFi" }),
+            });
+            var stateLine = v3Workers[0].Lines.LastOrDefault(l => l.Contains("\"do\":\"service_state\""));
+            Check(stateLine is not null && stateLine.Contains("\"stationTapId\":\"{11111111-2222-3333-4444-555555555555}\"") &&
+                  stateLine.Contains("\"channel\":149") &&
+                  !stateLine.Contains("TopSecretWiFi") && !stateLine.Contains("HomeNet") && !stateLine.Contains("CorpWiFi"),
+                  "api 3 service_state forwards safe fields and strips SSIDs/known networks");
+
+            // send-urls unwraps peer id and sets ProtocolSpec.SendsUrls.
+            Check(ev3.Spec().SendsUrls, "api 3 send-urls sets ProtocolSpec.SendsUrls");
+            ev3.SendUrls("tx9", "plugin:org.example.v3:peer1", ["https://example.org/a"]);
+            Check(v3Workers[0].Lines.Any(l => l.Contains("\"do\":\"send_urls\"") && l.Contains("\"peer\":\"peer1\"") && l.Contains("https://example.org/a")),
+                  "api 3 send_urls command emitted with unwrapped peer id");
+
+            // radio-yield push.
+            ev3.SetRadioYield(true);
+            Check(v3Workers[0].Lines.Any(l => l.Contains("\"do\":\"radio_yield\"") && l.Contains("\"on\":true")),
+                  "api 3 radio_yield pushed to worker");
+        }
+
+        // api 2 plugin without service-state or radio-yield receives neither.
+        var v2Workers = new List<FakeWorker>();
+        using (var ev2Run = new PluginBridgeEngine(v2, Path.GetTempPath())
+        {
+            TestLauncherProvider = () => ("test", []),
+            TestAddressProvider = () => ("192.168.1.9", 24),
+            TestWorkerFactory = (_, _) => { var w = new FakeWorker(); v2Workers.Add(w); return w; },
+        })
+        {
+            ev2Run.Apply(new Settings());
+            ev2Run.NotifyServiceState(new JsonObject { ["radio"] = "on", ["channel"] = 6 });
+            ev2Run.SetRadioYield(true);
+            Check(v2Workers.Count == 1 && !v2Workers[0].Lines.Any(l => l.Contains("service_state") || l.Contains("radio_yield")),
+                  "api 2 plugin receives neither service_state nor radio_yield");
+            Check(!ev2Run.Spec().SendsUrls, "api 2 plugin without send-urls has SendsUrls=false");
+        }
+
         Console.WriteLine(fails == 0 ? "plugin selftest: ok" : $"plugin selftest: {fails} failed");
         return fails == 0 ? 0 : 1;
     }
