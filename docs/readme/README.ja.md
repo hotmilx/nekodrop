@@ -28,7 +28,7 @@
 </p>
 
 <p align="center">
-  <a href="https://trendshift.io/repositories/374013" target="_blank"><img src="https://trendshift.io/api/badge/trendshift/repositories/374013/daily?language=C%2B%2B" alt="zheznanohana/nekodrop | Trendshift #4 C++ Repository of the Day" width="250" height="55"></a>
+  <a href="https://trendshift.io/repositories/374013" target="_blank"><img src="https://trendshift.io/api/badge/repositories/374013" alt="zheznanohana/nekodrop | Trendshift #1 Repository of the Day" width="250" height="55"></a>
 </p>
 
 > [!CAUTION]
@@ -44,7 +44,7 @@
 
 | エコシステム / プロトコル | 相手デバイス | 相手アプリ不要？ | 説明 |
 |---|---|---|---|
-| **Apple AirDrop**（ネイティブ AWDL） | iPhone · iPad · Mac | ✅ ネイティブ不要 | Apple の AirDrop シートに直接表示。双方向 **53 MB/s** 実測；**「連絡先のみ」**（Apple ID サインインまたは Mac 証明書インポート）および iOS / iPadOS 26.x に対応 |
+| **Apple AirDrop**（ネイティブ AWDL） | iPhone · iPad · Mac | ✅ ネイティブ不要 | Apple の AirDrop シートに直接表示。最大 **74.6 MB/s** 実測；**「連絡先のみ」**（Apple ID サインインまたは Mac 証明書インポート）および iOS / iPadOS 26.x に対応 |
 | **Android 相互転送アライアンス**（MTA v2、実験的） | 実機確認済み：OPPO · OnePlus · realme；vivo · Honor 未検証 | ✅ ネイティブ不要 | 同一 Wi-Fi LAN 内で BLE レーダー自動検出・高速双方向転送。プライバシー保護付き BLE 診断スキャナ内蔵（オプトイン） |
 | **Xiaomi Share**（HyperOS / MIUI、実験的） | Xiaomi、Redmi、HyperOS / MIUI | ✅ 標準機能 | 初回のみ NekoDrop で QR コードから Xiaomi アカウントにログイン。以降は同一 LAN 内のネイティブ Lyra / mDNS で PC ↔ スマホの送受信ができ、都度の QR・ADB・Xiaomi PC Manager は不要です。実機検証：PC → スマホは Xiaomi 12S Ultra と 17 Pro Max、スマホ → PC は Xiaomi 12S Ultra と 17 Pro Max。旧端末向けの QR 受信も引き続き利用できます |
 | **Google Quick Share**（実験的） | Pixel · Samsung · その他 Quick Share 内蔵 Android | ✅ ネイティブ不要 | 同一 LAN 内で双方向送受信（受信前に両端末の認証コードを確認）。スマホ側の公開範囲は「すべてのユーザー」に設定が必要。Wi-Fi Direct と連絡先モードは未対応（オプトイン；[#128](../../../../issues/128) で機種報告歓迎） |
@@ -54,9 +54,9 @@
 
 ## 主な特徴
 
-- **双方向 53 MB/s の高速ダイレクト転送：** Intel AX201 で 846 MB を約 16 秒・ドロップ 0 で転送。連続送信も安定し、ロック解除中の iPhone の Wi-Fi を切断する BLE 干渉もなし（[ベンチマーク](#速度)）。
+- **最大 74.6 MB/s の高速ダイレクト転送：** v3 のネイティブ Rust AirDrop エンジンは同じ 846 MB のファイルで 74.6 MB/s（旧エンジン比 約 30% 高速）。Intel AX201 では双方向 53 MB/s、 846 MB を約 16 秒・ドロップ 0 で転送。連続送信も安定し、ロック解除中の iPhone の Wi-Fi を切断する BLE 干渉もなし（[ベンチマーク](#速度)）。
 - **AirDrop 利用中も Wi-Fi オンライン維持：** Intel および MediaTek（MT7902 / MT7925 / MT7922）で**同時接続（Concurrent）モード**に対応し、1枚のカードで Wi-Fi と AirDrop を両立。標準で元の Windows MAC アドレスを維持（DHCP 固定 IP や MAC フィルタも継続動作）し、WPA/TKIP 混在など非対応暗号化のルータでは理由を表示して安全に Windows Wi-Fi へ復帰。
-- **純ユーザーモード・カーネルドライバ不要：** UMDF レジスタプロキシドライバと 4 つのユーザーモード無線バックエンド（Intel / MediaTek / Realtek）で構成。**セキュアブート無効化・テスト署名モード不要**、万一の際もワンクリックで標準 Windows Wi-Fi へ復帰可能。
+- **純ユーザーモード・カーネルドライバ不要：** UMDF レジスタプロキシドライバと 5 つのユーザーモード無線バックエンド（Intel / MediaTek / Realtek）で構成。**セキュアブート無効化・テスト署名モード不要**、万一の際もワンクリックで標準 Windows Wi-Fi へ復帰可能。
 - **Windows ネイティブな操作感：** AirDrop 風レーダー UI、Windows 11 第一階層エクスプローラ右クリック（**nekodrop で送信**）、画面端のドロップウィンドウ（ファイル・URL・Web 画像を 1 台または複数台へ送信）、Ctrl+V 貼り付け送信（ファイル/スクショ/テキスト）、既定の送信先、Windows 共有シート連携、トースト通知プレビュー＆ワンクリックコピー、非対応ファイル/フォルダの分かりやすい案内カード（[対応ファイル形式](../FILE-TYPES.md)）、送信待ちリストの一括クリア。
 - **実験的高スループットスイッチ（既定オフ）：** Intel 同時接続モードで **Wi-Fi 6 (HE)** 接続と **データプレーン高速化**（64 スロット STA RX Block Ack 並べ替え + デュアル非同期 TAP ライタ、マルチ接続下り実測 156–200 Mbps）を選択可能。
 - **入れておけば手間いらず：** 単一インストーラ、自動アップデータ内蔵（Stable / Preview 切替、GitHub ミラー・SHA-256 検証対応）、サービス異常自動復旧、高リスク実験機能はすべて既定オフ。
@@ -64,6 +64,8 @@
 > クライアント、モジュールとプラグインストア、6つのプロトコルエンジン、ルール中継、仮想インターフェース、5つのユーザーモード無線プログラムの連携については **[アーキテクチャ概要](../ARCHITECTURE.md)** と [仕組み](../HOW-IT-WORKS.md) を参照してください。
 
 ## 速度
+
+**v3 ネイティブ AirDrop エンジン**（`v3.0.0+`）：同じ 846 MB のファイル・同じ iPhone で、旧エンジン 57.3 MB/s に対し v3 は **74.6 MB/s**、約 30% 高速（別の回では 68.8 MB/s）。
 
 Intel AX201、Windows 11、`v2.2.9+`、高スループットモード（HE80 + MTU 1500）での実測値：
 
@@ -96,7 +98,7 @@ Intel AX211（`v2.4.1+`、AX210 ファミリ A-MPDU 修正後）：PC → iPhone
 | **Intel** | `iwxradio` | 希少な AX201 SoF/HR2 バリアント（[詳細](../AX201-SOF.md)、`7AF0` + `SUBSYS_00748086`） | 同時 Wi-Fi / オンデマンド | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>ch 149 では自動で 20 MHz</sub> |
 | **Intel** | `iwxradio` | AX211（Meteor Lake CNVi、`8086:7E40`、Ma） | 同時 Wi-Fi / オンデマンド | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>単機検証、ch 149 以外で低速</sub> |
 | **Intel** | `iwxradio` | BE201（Wi-Fi 7、CNVi、`8086:A840`） | 同時（実験的）/ オンデマンド | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>同時受信で停滞、再接続時 FW 再起動</sub> |
-| **Intel** | `iwxradio` | BE200（Wi-Fi 7、MLD、`8086:272B`） | オンデマンド（同時接続は現在無効） | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>双方向動作、大容量の受信は途中で停止</sub> |
+| **Intel** | `iwxradio` | BE200（Wi-Fi 7、MLD、`8086:272B`） | 同時接続（実験的）/ オンデマンド | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>異チャネル同時接続で受信ピーク 25.8 MB/s・Wi-Fi 維持、送信 約 2.5 MB/s</sub> |
 | **MediaTek / AMD** | `mtradio` | MT7925 / AMD RZ717 | 5 GHz 同時 Wi-Fi / オンデマンド | <img src="../badges/tier-diamond.png" alt="Diamond" height="24"> |
 | **MediaTek / AMD** | `mtradio` | MT7902 | 5 GHz 同時 Wi-Fi / オンデマンド | <img src="../badges/tier-platinum.png" alt="Platinum" height="24"> |
 | **MediaTek / AMD** | `mtradio` | MT7927 / AMD RZ738（`14C3:7927` / `6639` / `0738`、Wi-Fi 7） | オンデマンド | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>実験的、1 枚で実機検証</sub> |
