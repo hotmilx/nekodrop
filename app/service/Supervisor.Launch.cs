@@ -360,6 +360,11 @@ public sealed partial class Supervisor
             if (AwdldTakesFixedAddress(exe)) args = [.. args, "-a", StableAwdlMac()];
             else Say("awdld does not take -a (built from source?): the AWDL address changes every run");
         }
+        if (!_caps.SupportsHotMacRotation)
+        {
+            if (AwdldTakesNoRotation(exe)) args = [.. args, "-R"];
+            else Say("awdld does not take -R (built from source?): hot MAC rotation cannot be disabled");
+        }
         _awdldRxData = -1;
         _awdldUnicastRx = -1;
         var awdld = Spawn(exe, args, OnAwdldLine);
@@ -446,6 +451,43 @@ public sealed partial class Supervisor
             }
             catch (Exception) { }
             _awdldTakesFixedAddress = takes;
+            return takes;
+        }
+    }
+    static bool? _awdldTakesNoRotation;
+    static readonly object _noRotationProbeLock = new();
+    static bool AwdldTakesNoRotation(string exe)
+    {
+        lock (_noRotationProbeLock)
+        {
+            if (_awdldTakesNoRotation is { } known) return known;
+            bool takes = true;
+            try
+            {
+                var info = new ProcessStartInfo(exe, "-R -Z")
+                {
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                };
+                using var probe = Process.Start(info);
+                if (probe is not null)
+                {
+                    var err = probe.StandardError.ReadToEndAsync();
+                    var outp = probe.StandardOutput.ReadToEndAsync();
+                    if (!probe.WaitForExit(2000))
+                    {
+                        try { probe.Kill(true); } catch (Exception) { }
+                    }
+                    string said = err.GetAwaiter().GetResult() + outp.GetAwaiter().GetResult();
+                    /* -Z is a deliberately unknown option, so every awdld prints
+                     * "option -- Z"; only "option -- R" says the flag is missing. */
+                    takes = !said.Contains("option -- R", StringComparison.Ordinal);
+                }
+            }
+            catch (Exception) { }
+            _awdldTakesNoRotation = takes;
             return takes;
         }
     }

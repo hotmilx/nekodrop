@@ -1440,6 +1440,51 @@ int main(int argc, char **argv) {
         } else if (req.type == kStaEthernet) {
           if (sta) sta->on_ethernet(req.payload.data(), req.payload.size());
         } else if (req.type == RADIO_LINK_SET_ADDRESS && req.payload.size() == 6) {
+          uint8_t prev_addr[6];
+          std::memcpy(prev_addr, dev_address, 6);
+          const bool had_addr = (prev_addr[0] | prev_addr[1] | prev_addr[2] |
+                                 prev_addr[3] | prev_addr[4] | prev_addr[5]) != 0;
+          const bool mac_changed = std::memcmp(prev_addr, req.payload.data(), 6) != 0;
+          if (had_addr && mac_changed) {
+            /* In-place AWDL MAC rotation (#231): tear down per-MAC Block Ack
+             * sessions before cycling the firmware MAC/link context (including
+             * MLD BAIDs on Ma / --bz-block-ack) and reset legacy promiscuous
+             * activity timers so no stale session or filter survives rotation. */
+            if constexpr (caps.supports_aggregate) {
+              if (agg.step != Agg::Off) {
+                if (agg.step == Agg::Agreed) {
+                  dev.agg_enable(false);
+                  dev.agg_flush();
+                }
+                if (agg.pause.paused) dev.agg_pause(false);
+                agg.pause = awdl_sched::PeerPauseState{};
+                agg.gate_since_us = 0;
+                agg.gate_kind = 0;
+                agg.step = Agg::Off;
+                agg.answered = agg.refused = agg.delba = false;
+              }
+              agg.wait.clear();
+              agg.have_dest = false;
+              agg.dest_frames = 0;
+              agg.last_peer_us = 0;
+              agg.bulk = awdl::BaTxBulk{};
+            }
+            if constexpr (caps.supports_rx_ba) {
+              for (unsigned t = 0; t < 8; t++) {
+                if (!dev.rx_ba_open(t)) continue;
+                if constexpr (std::is_same_v<Dev, IwxDevice>)
+                  dev.remove_rx_ba(t, nullptr);
+                else
+                  dev.remove_rx_ba(t);
+              }
+              rx_ba_open_us = 0;
+              last_rx_ucast_us = 0;
+              have_rx_ba_peer = false;
+              addba_pending.clear();
+              delba_pending.clear();
+              ba_owner = awdl::BaRxOwner{};
+            }
+          }
           const bool updated = dev.set_address(req.payload.data());
           update_listener();
           if constexpr (std::is_same_v<Dev, IwxDevice>) {
@@ -1452,7 +1497,26 @@ int main(int argc, char **argv) {
               break;
             }
           }
-          std::memcpy(dev_address, req.payload.data(), 6);
+          if (updated) std::memcpy(dev_address, req.payload.data(), 6);
+          if (had_addr && mac_changed && updated) {
+            /* Retire unsent (slot < 0) old-SA queued frames while preserving
+             * in-flight TX slots (slot >= 0) so `inflight` stays exact. */
+            for (auto &f : uq) {
+              if (f.tx.slot < 0 && f.frame.size() >= 16 &&
+                  std::memcmp(f.frame.data() + 10, prev_addr, 6) == 0) {
+                f.tx.abandon = true;
+              }
+            }
+            for (auto it = mcastq.begin(); it != mcastq.end();) {
+              if (it->frame.size() >= 16 &&
+                  std::memcmp(it->frame.data() + 10, prev_addr, 6) == 0) {
+                it = mcastq.erase(it);
+              } else {
+                ++it;
+              }
+            }
+            log_line("awdl: rotated local MAC; reset BA sessions and retired old-SA queued frames");
+          }
         } else if (req.type == RADIO_LINK_SET_BSSID_FILTER && req.payload.size() == 6) {
           std::lock_guard<std::mutex> l(filter_mutex);
           std::memcpy(bssid_filter, req.payload.data(), 6);

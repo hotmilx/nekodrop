@@ -17,6 +17,11 @@
 # - OWL RX safety fixes: bounded 512-entry A-MSDU frame output vector, exact
 #   Ethernet frame allocation + write check, unconditional cleanup on partial
 #   A-MSDU decode failure, malloc NULL checks, and initialized rssi/flags.
+# - Apple N1 / iOS 26 unicast black-hole prevention & self-healing (#231):
+#   Layer 1 cleans up Slave 5 GHz MIF/PSF/chanseq/sync/country formatting;
+#   Layer 2 adds a conservative per-peer black-hole watchdog that hot-rotates
+#   the AWDL MAC + Wintun IPv6 in place (zero driver/radio/Wintun restart,
+#   -R opt-out) with a 2.5 s post-rotation PSF+MIF discovery burst.
 #
 # Idempotent; exits with an error when the source no longer matches.
 import pathlib
@@ -1289,7 +1294,7 @@ patch_once(
 )
 patch_once(
     main_c,
-    'getopt(argc, argv, "a:c:nrs:lj:HM:v")',
+    'getopt(argc, argv, "a:c:nrs:lj:HM:',
     '\twhile ((option = getopt(argc, argv, "c:nrs:lj:HM:v")) != -1) {\n',
     '\twhile ((option = getopt(argc, argv, "a:c:nrs:lj:HM:v")) != -1) {\n',
     'main.c getopt -a',
@@ -1311,8 +1316,7 @@ patch_once(
     main_c,
     '[-a mac]',
     '\t\t\t\t"usage: %s [-c 6|44|149] [-n] [-r] [-s 1|2] [-l] [-j us] [-v] "\n',
-    '\t\t\t\t"usage: %s [-c 6|44|149] [-a mac] [-H] [-M mtu] [-n] [-r] "\n'
-    '\t\t\t\t"[-s 1|2] [-l] [-j us] [-v] "\n',
+    '\t\t\t\t"usage: %s [-c 6|44|149] [-a mac] [-n] [-r] [-s 1|2] [-l] [-j us] [-v] "\n',
     'main.c usage -a',
 )
 
@@ -1476,4 +1480,834 @@ patch_once(
     '\t\t awdl_peers_length(state->awdl_state.peers.peers), stats->rx_action, stats->rx_data,\n'
     '\t\t joined, stats->tx_action, stats->tx_data, winawdl_unicast_rx(), host_drop, tree);\n',
     'main.c print Wintun host drops when non-zero',
+)
+
+
+# 15. Layer-1 Apple N1 / iOS 26 unicast black-hole prevention (#231):
+#     - Rounded TU sync math + unsigned-underflow guard in sync.c
+#     - Single timestamp snapshot (phy_tx == target_tx == TLV4), non-zero
+#       remaining_aw_length (1..16), MIF at +8 TU (dc=56, 24 ms clear of Apple's MIF)
+#     - Suppress steady-state Slave PSF when synced (height > 0)
+#     - Slave-only (height > 0 on 5 GHz ch 44/149) Apple-compatible TLV4 legacy
+#       chanseq + master_channel=6 + TLV18 slot 8=ch6 + TLV4 flags=0x1000 &
+#       ap_alignment=0 + TLV12 peer-inherited country code (default "US", never "X0")
+#       & social=0x0007. Local channel.sequence[] stays 100% 5 GHz (preserves BT
+#       coexistence) and Master role (height == 0) NEVER advertises ch 6.
+owl_state_h = root / 'upstream' / 'owl' / 'src' / 'state.h'
+owl_state_c = root / 'upstream' / 'owl' / 'src' / 'state.c'
+owl_sync_c = root / 'upstream' / 'owl' / 'src' / 'sync.c'
+owl_tx_c = root / 'upstream' / 'owl' / 'src' / 'tx.c'
+
+patch_once(
+    owl_state_h,
+    'char country_code[3];',
+    '\tchar name[HOST_NAME_LENGTH_MAX + 1];\n',
+    '\tchar name[HOST_NAME_LENGTH_MAX + 1];\n'
+    '\tchar country_code[3];\n',
+    'owl state.h country_code field',
+)
+patch_once(
+    owl_state_c,
+    "state->country_code[0] = 'U';",
+    '\tstrncpy(state->name, hostname, HOST_NAME_LENGTH_MAX);\n',
+    '\tstrncpy(state->name, hostname, HOST_NAME_LENGTH_MAX);\n'
+    "\tstate->country_code[0] = 'U';\n"
+    "\tstate->country_code[1] = 'S';\n"
+    "\tstate->country_code[2] = '\\0';\n",
+    'owl state.c initialize default country_code to US',
+)
+patch_once(
+    owl_rx_c,
+    'state->country_code[0] = src->country_code[0];',
+    'int awdl_handle_data_path_state_tlv(struct awdl_peer *src, const struct buf *val,\n'
+    '                                    struct awdl_state *state __attribute__((unused))) {\n'
+    '\tuint16_t flags;\n'
+    '\tint offset = 0;\n'
+    '\tREAD_LE16(val, offset, &flags);\n'
+    '\toffset += 2;\n'
+    '\n'
+    '\tif (flags & AWDL_DATA_PATH_FLAG_COUNTRY_CODE) {\n'
+    '\t\tREAD_BYTES_COPY(val, offset, (uint8_t *) src->country_code, 3);\n'
+    '\t\toffset += 3;\n'
+    '\t}\n',
+    'int awdl_handle_data_path_state_tlv(struct awdl_peer *src, const struct buf *val,\n'
+    '                                    struct awdl_state *state) {\n'
+    '\tuint16_t flags;\n'
+    '\tint offset = 0;\n'
+    '\tREAD_LE16(val, offset, &flags);\n'
+    '\toffset += 2;\n'
+    '\n'
+    '\tif (flags & AWDL_DATA_PATH_FLAG_COUNTRY_CODE) {\n'
+    '\t\tREAD_BYTES_COPY(val, offset, (uint8_t *) src->country_code, 3);\n'
+    '\t\toffset += 3;\n'
+    '\t\tif (state && src->country_code[0] >= \'A\' && src->country_code[0] <= \'Z\' &&\n'
+    '\t\t    src->country_code[1] >= \'A\' && src->country_code[1] <= \'Z\' &&\n'
+    '\t\t    !(src->country_code[0] == \'X\' && src->country_code[1] == \'0\')) {\n'
+    '\t\t\tstate->country_code[0] = src->country_code[0];\n'
+    '\t\t\tstate->country_code[1] = src->country_code[1];\n'
+    '\t\t\tstate->country_code[2] = \'\\0\';\n'
+    '\t\t}\n'
+    '\t}\n',
+    'owl rx.c inherit valid 2-letter peer country code in TLV 12',
+)
+patch_once(
+    owl_sync_c,
+    '(delta_us + 512u) >> 10',
+    'uint16_t awdl_sync_next_aw_tu(uint64_t now_usec, const struct awdl_sync_state *state) {\n'
+    '\tuint64_t eaw_period = state->presence_mode * state->aw_period;\n'
+    '\tuint64_t time_since = ieee80211_usec_to_tu(now_usec - state->last_update);\n'
+    '\tuint64_t next_aw_tu = eaw_period - (time_since % eaw_period);\n'
+    '\treturn (uint16_t) next_aw_tu;\n'
+    '}\n'
+    '\n'
+    'uint64_t awdl_sync_next_aw_us(uint64_t now_usec, const struct awdl_sync_state *state) {\n'
+    '\tuint64_t eaw_period = ieee80211_tu_to_usec(state->presence_mode * state->aw_period);\n'
+    '\tuint64_t time_since = now_usec - state->last_update;\n'
+    '\tuint64_t next_aw_us = eaw_period - (time_since % eaw_period);\n'
+    '\treturn next_aw_us;\n'
+    '}\n'
+    '\n'
+    'uint16_t awdl_sync_current_aw(uint64_t now_usec, const struct awdl_sync_state *state) {\n'
+    '\tuint64_t eaw_period = state->presence_mode * state->aw_period;\n'
+    '\tuint64_t time_since = ieee80211_usec_to_tu(now_usec - state->last_update);\n',
+    'uint16_t awdl_sync_next_aw_tu(uint64_t now_usec, const struct awdl_sync_state *state) {\n'
+    '\tuint64_t eaw_period = state->presence_mode * state->aw_period;\n'
+    '\tuint64_t delta_us = (now_usec >= state->last_update) ? (now_usec - state->last_update) : 0;\n'
+    '\tuint64_t time_since = (delta_us + 512u) >> 10;\n'
+    '\tuint64_t next_aw_tu = eaw_period - (time_since % eaw_period);\n'
+    '\treturn (uint16_t) next_aw_tu;\n'
+    '}\n'
+    '\n'
+    'uint64_t awdl_sync_next_aw_us(uint64_t now_usec, const struct awdl_sync_state *state) {\n'
+    '\tuint64_t eaw_period = ieee80211_tu_to_usec(state->presence_mode * state->aw_period);\n'
+    '\tuint64_t time_since = (now_usec >= state->last_update) ? (now_usec - state->last_update) : 0;\n'
+    '\tuint64_t next_aw_us = eaw_period - (time_since % eaw_period);\n'
+    '\treturn next_aw_us;\n'
+    '}\n'
+    '\n'
+    'uint16_t awdl_sync_current_aw(uint64_t now_usec, const struct awdl_sync_state *state) {\n'
+    '\tuint64_t eaw_period = state->presence_mode * state->aw_period;\n'
+    '\tuint64_t delta_us = (now_usec >= state->last_update) ? (now_usec - state->last_update) : 0;\n'
+    '\tuint64_t time_since = (delta_us + 512u) >> 10;\n',
+    'owl sync.c rounded TU conversion and underflow guard',
+)
+patch_once(
+    owl_tx_c,
+    'static uint64_t g_tx_snap_us;',
+    'int awdl_init_action(uint8_t *buf, enum awdl_action_type type) {\n'
+    '\tstruct awdl_action *af = (struct awdl_action *) buf;\n'
+    '\n'
+    '\tuint32_t steady_time = (uint32_t) clock_time_us(); /* TODO awdl_init_* methods should not call clock_time_us() themselves but rather be given as parameter to avoid inconsistent calculation of stuff, e.g., fields in sync parameters should be calculated based on the timestamp indicated in af->target_tx */\n',
+    'static uint64_t g_tx_snap_us;\n'
+    '\n'
+    'static int awdl_is_slave_5g(const struct awdl_state *state) {\n'
+    '\tuint8_t ch = awdl_chan_num(state->channel.master, state->channel.enc);\n'
+    '\treturn state->election.height > 0 && (ch == 44 || ch == 149);\n'
+    '}\n'
+    '\n'
+    'int awdl_init_action(uint8_t *buf, enum awdl_action_type type) {\n'
+    '\tstruct awdl_action *af = (struct awdl_action *) buf;\n'
+    '\n'
+    '\tuint64_t now_ts = clock_time_us();\n'
+    '\tg_tx_snap_us = now_ts;\n'
+    '\tuint32_t steady_time = (uint32_t) now_ts;\n',
+    'owl tx.c single timestamp snapshot and slave_5g helper',
+)
+patch_once(
+    owl_tx_c,
+    'awdl_is_slave_5g(state) && i == 8',
+    '\tfor (int i = 0; i < AWDL_CHANSEQ_LENGTH; i++) {\n'
+    '\t\t/* copy based on length */\n'
+    '\t\tmemcpy(buf + offset, &(state->channel.sequence[i]), enc_len);\n'
+    '\t\toffset += enc_len;\n'
+    '\t}\n',
+    '\tfor (int i = 0; i < AWDL_CHANSEQ_LENGTH; i++) {\n'
+    '\t\tif (awdl_is_slave_5g(state) && i == 8 && state->channel.enc == AWDL_CHAN_ENC_OPCLASS) {\n'
+    '\t\t\tstruct awdl_chan ch6 = CHAN_OPCLASS_6;\n'
+    '\t\t\tmemcpy(buf + offset, &ch6, enc_len);\n'
+    '\t\t} else {\n'
+    '\t\t\tmemcpy(buf + offset, &(state->channel.sequence[i]), enc_len);\n'
+    '\t\t}\n'
+    '\t\toffset += enc_len;\n'
+    '\t}\n',
+    'owl tx.c Apple-compatible Slave TLV18 slot 8 = ch 6 (local RF stays 5 GHz)',
+)
+patch_once(
+    owl_tx_c,
+    'int slave_5g = awdl_is_slave_5g(state);',
+    '\tnow = clock_time_us();\n'
+    '\n'
+    '\ttlv->type = AWDL_SYNCHRONIZATON_PARAMETERS_TLV;\n'
+    '\n'
+    '\t/* static info: appears to be fixed in current AWDL implementation */\n'
+    '\ttlv->guard_time = 0;\n'
+    '\ttlv->aw_period = htole16(state->sync.aw_period);\n'
+    '\ttlv->aw_ext_length = htole16(state->sync.aw_period);\n'
+    '\ttlv->aw_com_length = htole16(state->sync.aw_period);\n'
+    '\ttlv->min_ext = state->sync.presence_mode - 1;\n'
+    '\ttlv->max_ext_unicast = state->sync.presence_mode - 1;\n'
+    '\ttlv->max_ext_multicast = state->sync.presence_mode - 1;\n'
+    '\ttlv->max_ext_af = state->sync.presence_mode - 1;\n'
+    '\n'
+    '\ttlv->flags = htole16(0x1800); /* TODO: not sure what they do */\n'
+    '\n'
+    '\ttlv->reserved = 0;\n'
+    '\n'
+    '\t/* TODO: dynamic info needs to be adjusted during runtime */\n'
+    '\ttlv->next_aw_channel = awdl_chan_num(state->channel.current,\n'
+    '\t                                     state->channel.enc); /* TODO need to calculate this from current seq */\n'
+    '\ttlv->next_aw_seq = htole16(awdl_sync_current_aw(now, &state->sync));\n'
+    '\ttlv->ap_alignment = tlv->next_aw_seq; /* awdl_fill_sync_params(..) */\n'
+    '\ttlv->tx_down_counter = htole16(awdl_sync_next_aw_tu(now, &state->sync));\n'
+    '\ttlv->af_period = htole16(state->psf_interval);\n'
+    '\ttlv->presence_mode = state->sync.presence_mode; /* always available, usually 4 */\n'
+    '\ttlv->master_addr = state->election.master_addr;\n'
+    '\ttlv->master_channel = awdl_chan_num(state->channel.master, state->channel.enc);\n'
+    '\t/* lower bound is 0 */\n'
+    '\tif (le16toh(tlv->aw_com_length) < (le16toh(tlv->aw_period) * tlv->presence_mode - le16toh(tlv->tx_down_counter)))\n'
+    '\t\ttlv->remaining_aw_length = htole16(0);\n'
+    '\telse\n'
+    '\t\ttlv->remaining_aw_length = htole16(le16toh(tlv->aw_com_length) -\n'
+    '\t\t                                   (le16toh(tlv->aw_period) * tlv->presence_mode - le16toh(tlv->tx_down_counter)));\n'
+    '\n'
+    '\tlen = sizeof(struct awdl_sync_params_tlv);\n'
+    '\tlen += awdl_init_chanseq(buf + sizeof(struct awdl_sync_params_tlv), state);\n',
+    '\tnow = g_tx_snap_us ? g_tx_snap_us : clock_time_us();\n'
+    '\tg_tx_snap_us = 0;\n'
+    '\n'
+    '\ttlv->type = AWDL_SYNCHRONIZATON_PARAMETERS_TLV;\n'
+    '\n'
+    '\t/* static info: appears to be fixed in current AWDL implementation */\n'
+    '\ttlv->guard_time = 0;\n'
+    '\ttlv->aw_period = htole16(state->sync.aw_period);\n'
+    '\ttlv->aw_ext_length = htole16(state->sync.aw_period);\n'
+    '\ttlv->aw_com_length = htole16(state->sync.aw_period);\n'
+    '\ttlv->min_ext = state->sync.presence_mode - 1;\n'
+    '\ttlv->max_ext_unicast = state->sync.presence_mode - 1;\n'
+    '\ttlv->max_ext_multicast = state->sync.presence_mode - 1;\n'
+    '\ttlv->max_ext_af = state->sync.presence_mode - 1;\n'
+    '\n'
+    '\tint slave_5g = awdl_is_slave_5g(state);\n'
+    '\tuint8_t own_chan = awdl_chan_num(state->channel.master, state->channel.enc);\n'
+    '\ttlv->flags = htole16(slave_5g ? 0x1000 : 0x1800);\n'
+    '\ttlv->reserved = 0;\n'
+    '\n'
+    '\ttlv->next_aw_channel = awdl_chan_num(state->channel.current, state->channel.enc);\n'
+    '\tuint16_t cur_aw = awdl_sync_current_aw(now, &state->sync);\n'
+    '\tuint16_t dc = awdl_sync_next_aw_tu(now, &state->sync);\n'
+    '\ttlv->next_aw_seq = htole16(cur_aw);\n'
+    '\ttlv->ap_alignment = slave_5g ? htole16(0) : tlv->next_aw_seq;\n'
+    '\ttlv->tx_down_counter = htole16(dc);\n'
+    '\ttlv->af_period = htole16(state->psf_interval);\n'
+    '\ttlv->presence_mode = state->sync.presence_mode;\n'
+    '\ttlv->master_addr = state->election.master_addr;\n'
+    '\ttlv->master_channel = slave_5g ? 6u : own_chan;\n'
+    '\tuint16_t rem = (uint16_t) (dc % state->sync.aw_period);\n'
+    '\ttlv->remaining_aw_length = htole16(rem ? rem : state->sync.aw_period);\n'
+    '\n'
+    '\tlen = sizeof(struct awdl_sync_params_tlv);\n'
+    '\tif (slave_5g) {\n'
+    '\t\t/* Match Apple TLV4 legacy chanseq (enc=1: 0x2b06=ch6, 0x1d (ch+2)=5 GHz 40MHz centre). */\n'
+    '\t\tstruct awdl_chanseq *cs = (struct awdl_chanseq *) (buf + len);\n'
+    '\t\tcs->count = AWDL_CHANSEQ_LENGTH - 1;\n'
+    '\t\tcs->encoding = AWDL_CHAN_ENC_LEGACY;\n'
+    '\t\tcs->duplicate_count = 0;\n'
+    '\t\tcs->step_count = 3;\n'
+    '\t\tcs->fill_channel = htole16(0xffff);\n'
+    '\t\tint off = (int) sizeof(struct awdl_chanseq);\n'
+    '\t\tfor (int i = 0; i < AWDL_CHANSEQ_LENGTH; i++) {\n'
+    '\t\t\tuint8_t *p = buf + len + off;\n'
+    '\t\t\tif (i == 8) {\n'
+    '\t\t\t\tp[0] = 0x2b;\n'
+    '\t\t\t\tp[1] = 0x06;\n'
+    '\t\t\t} else {\n'
+    '\t\t\t\tp[0] = 0x1d;\n'
+    '\t\t\t\tp[1] = (uint8_t) (own_chan + 2u);\n'
+    '\t\t\t}\n'
+    '\t\t\toff += 2;\n'
+    '\t\t}\n'
+    '\t\tlen += off;\n'
+    '\t} else {\n'
+    '\t\tlen += awdl_init_chanseq(buf + sizeof(struct awdl_sync_params_tlv), state);\n'
+    '\t}\n',
+    'owl tx.c TLV4 snapshot + non-zero rem + Slave Apple legacy chanseq',
+)
+patch_once(
+    owl_tx_c,
+    'state->country_code[0]',
+    '\ttlv->country_code[0] = \'X\';\n'
+    '\ttlv->country_code[1] = \'0\';\n'
+    '\ttlv->country_code[2] = 0;\n'
+    '\n'
+    '\tif (awdl_chan_num(state->channel.master, AWDL_CHAN_ENC_OPCLASS) == 6)\n'
+    '\t\ttlv->social_channels = htole16(AWDL_SOCIAL_CHANNEL_6_BIT);\n'
+    '\telse if (awdl_chan_num(state->channel.master, AWDL_CHAN_ENC_OPCLASS) == 44) {\n'
+    '\t\ttlv->social_channels = htole16(AWDL_SOCIAL_CHANNEL_44_BIT);\n'
+    '\t} else { // 149\n'
+    '\t\ttlv->social_channels = htole16(AWDL_SOCIAL_CHANNEL_149_BIT);\n'
+    '\t}\n',
+    '\ttlv->country_code[0] = (state->country_code[0] >= \'A\' && state->country_code[0] <= \'Z\')\n'
+    '\t\t? state->country_code[0] : \'U\';\n'
+    '\ttlv->country_code[1] = (state->country_code[1] >= \'A\' && state->country_code[1] <= \'Z\')\n'
+    '\t\t? state->country_code[1] : \'S\';\n'
+    '\ttlv->country_code[2] = 0;\n'
+    '\n'
+    '\tif (awdl_is_slave_5g(state)) {\n'
+    '\t\ttlv->social_channels = htole16(AWDL_SOCIAL_CHANNEL_6_BIT |\n'
+    '\t\t                               AWDL_SOCIAL_CHANNEL_44_BIT |\n'
+    '\t\t                               AWDL_SOCIAL_CHANNEL_149_BIT);\n'
+    '\t} else if (awdl_chan_num(state->channel.master, AWDL_CHAN_ENC_OPCLASS) == 6) {\n'
+    '\t\ttlv->social_channels = htole16(AWDL_SOCIAL_CHANNEL_6_BIT);\n'
+    '\t} else if (awdl_chan_num(state->channel.master, AWDL_CHAN_ENC_OPCLASS) == 44) {\n'
+    '\t\ttlv->social_channels = htole16(AWDL_SOCIAL_CHANNEL_44_BIT);\n'
+    '\t} else { // 149\n'
+    '\t\ttlv->social_channels = htole16(AWDL_SOCIAL_CHANNEL_149_BIT);\n'
+    '\t}\n',
+    'owl tx.c TLV12 peer-inherited country code and Slave social_channels 0x0007',
+)
+patch_once(
+    owl_core_c,
+    'Only Sync Master (height == 0) emits steady-state PSFs',
+    'void awdl_send_psf(struct ev_loop *loop, ev_timer *handle, int revents) {\n'
+    '\t(void) loop;\n'
+    '\t(void) revents;\n'
+    '\tawdl_send_action(handle->data, AWDL_ACTION_PSF);\n'
+    '}\n',
+    'void awdl_send_psf(struct ev_loop *loop, ev_timer *handle, int revents) {\n'
+    '\t(void) loop;\n'
+    '\t(void) revents;\n'
+    '\tstruct daemon_state *state = handle->data;\n'
+    '\t/* Only Sync Master (height == 0) emits steady-state PSFs; Slave stays silent\n'
+    '\t * except during a short 2.5 s discovery burst right after hot MAC rotation. */\n'
+    '\tif (state->awdl_state.election.height > 0 && clock_time_us() >= g_psf_burst_until_us)\n'
+    '\t\treturn;\n'
+    '\tawdl_send_action(state, AWDL_ACTION_PSF);\n'
+    '}\n',
+    'owl core.c suppress Slave PSF except during post-rotation burst',
+)
+patch_once(
+    owl_core_c,
+    'uint64_t mif_offset = awdl_state->sync.aw_period / 2;',
+    '\t/* schedule next in the middle of EAW */\n'
+    '\tev_timer_rearm(loop, timer, usec_to_sec(next_aw + ieee80211_tu_to_usec(eaw_len / 2)));\n',
+    '\t/* Schedule MIF at +8 TU (half AW) into AW#0 (dc=56, rem=8), 24 ms clear of\n'
+    '\t * Apple\'s MIF at dc=31..33 to reduce collision and sync jitter. */\n'
+    '\tuint64_t mif_offset = awdl_state->sync.aw_period / 2;\n'
+    '\tif (mif_offset == 0)\n'
+    '\t\tmif_offset = eaw_len / 2;\n'
+    '\tev_timer_rearm(loop, timer, usec_to_sec(next_aw + ieee80211_tu_to_usec(mif_offset)));\n',
+    'owl core.c MIF phase at +8 TU (dc=56)',
+)
+
+# 16. Layer-2 deterministic black-hole self-healing (#231): in-process ephemeral
+#     AWDL MAC rotation (host_if_set_address + RADIO_LINK_SET_ADDRESS + bh_watchdog)
+#     with ZERO Wintun teardown, ZERO radio restart, and ZERO driver/firmware touch.
+_awdl_helpers = pathlib.Path(__file__).resolve().parent / 'awdl'
+(root / 'awdl' / 'win' / 'bh_watchdog.h').write_bytes((_awdl_helpers / 'bh_watchdog.h').read_bytes())
+(root / 'awdl' / 'tests' / 'bh_watchdog_test.c').write_bytes((_awdl_helpers / 'bh_watchdog_test.c').read_bytes())
+(root / 'awdl' / 'tests' / 'slave_frame_test.c').write_bytes((_awdl_helpers / 'slave_frame_test.c').read_bytes())
+print('bh_watchdog.h + bh_watchdog_test.c + slave_frame_test.c: staged')
+
+patch_once(
+    host_if_h,
+    'host_if_set_address',
+    '/* Removes the adapter again. */\n'
+    'void host_if_close(struct host_if *host);\n',
+    '/* Atomically swaps the adapter\'s sole IPv6 link-local address in place\n'
+    ' * (creates new preferred address before removing old). Returns 0 on success. */\n'
+    'int host_if_set_address(struct host_if *host, const uint8_t address[16]);\n'
+    '/* Removes the adapter again. */\n'
+    'void host_if_close(struct host_if *host);\n',
+    'host_if.h host_if_set_address declaration',
+)
+patch_once(
+    host_if_c,
+    'CRITICAL_SECTION address_lock;',
+    '\tNET_LUID luid;\n'
+    '\tIN6_ADDR address;\n'
+    '\tHANDLE address_watch;\n'
+    '};\n',
+    '\tNET_LUID luid;\n'
+    '\tCRITICAL_SECTION address_lock;\n'
+    '\tint lock_init;\n'
+    '\tIN6_ADDR address;\n'
+    '\tIN6_ADDR pending_address;\n'
+    '\tint has_pending;\n'
+    '\tHANDLE address_watch;\n'
+    '};\n',
+    'host_if.c address_lock and pending_address fields',
+)
+patch_once(
+    host_if_c,
+    'int host_if_set_address(struct host_if *host, const uint8_t address[16])',
+    'static void remove_other_link_local(const struct host_if *host) {\n'
+    '\tMIB_UNICASTIPADDRESS_TABLE *table;\n'
+    '\tif (GetUnicastIpAddressTable(AF_INET6, &table) != NO_ERROR)\n'
+    '\t\treturn;\n'
+    '\tfor (ULONG i = 0; i < table->NumEntries; i++) {\n'
+    '\t\tMIB_UNICASTIPADDRESS_ROW *row = &table->Table[i];\n'
+    '\t\tconst IN6_ADDR *address = &row->Address.Ipv6.sin6_addr;\n'
+    '\t\tif (row->InterfaceLuid.Value == host->luid.Value &&\n'
+    '\t\t    IN6_IS_ADDR_LINKLOCAL(address) && !IN6_ADDR_EQUAL(address, &host->address))\n'
+    '\t\t\tDeleteUnicastIpAddressEntry(row);\n'
+    '\t}\n'
+    '\tFreeMibTable(table);\n'
+    '}\n',
+    'static int is_in6_linklocal(const IN6_ADDR *a) {\n'
+    '\treturn a->s6_bytes[0] == 0xfe && (a->s6_bytes[1] & 0xc0u) == 0x80u;\n'
+    '}\n'
+    '\n'
+    'static int in6_equal(const IN6_ADDR *a, const IN6_ADDR *b) {\n'
+    '\treturn memcmp(a->s6_bytes, b->s6_bytes, 16) == 0;\n'
+    '}\n'
+    '\n'
+    'static void remove_other_link_local(struct host_if *host) {\n'
+    '\tMIB_UNICASTIPADDRESS_TABLE *table;\n'
+    '\tif (GetUnicastIpAddressTable(AF_INET6, &table) != NO_ERROR)\n'
+    '\t\treturn;\n'
+    '\t/* Snapshot allowed addresses AFTER enumerating the table: because\n'
+    '\t * host_if_set_address publishes pending_address under address_lock BEFORE\n'
+    '\t * CreateUnicastIpAddressEntry, any newly created address visible in `table`\n'
+    '\t * is guaranteed to match `keep` or `pending` (eliminates TOCTOU deletion). */\n'
+    '\tIN6_ADDR keep, pending;\n'
+    '\tint has_pending;\n'
+    '\tEnterCriticalSection(&host->address_lock);\n'
+    '\tkeep = host->address;\n'
+    '\tpending = host->pending_address;\n'
+    '\thas_pending = host->has_pending;\n'
+    '\tLeaveCriticalSection(&host->address_lock);\n'
+    '\n'
+    '\tfor (ULONG i = 0; i < table->NumEntries; i++) {\n'
+    '\t\tMIB_UNICASTIPADDRESS_ROW *row = &table->Table[i];\n'
+    '\t\tconst IN6_ADDR *address = &row->Address.Ipv6.sin6_addr;\n'
+    '\t\tif (row->InterfaceLuid.Value == host->luid.Value &&\n'
+    '\t\t    is_in6_linklocal(address) && !in6_equal(address, &keep) &&\n'
+    '\t\t    !(has_pending && in6_equal(address, &pending)))\n'
+    '\t\t\tDeleteUnicastIpAddressEntry(row);\n'
+    '\t}\n'
+    '\tFreeMibTable(table);\n'
+    '}\n'
+    '\n'
+    'int host_if_set_address(struct host_if *host, const uint8_t address[16]) {\n'
+    '\tif (!host)\n'
+    '\t\treturn -1;\n'
+    '\tIN6_ADDR next;\n'
+    '\tmemcpy(&next, address, sizeof(next));\n'
+    '\n'
+    '\tEnterCriticalSection(&host->address_lock);\n'
+    '\tif (in6_equal(&host->address, &next)) {\n'
+    '\t\tLeaveCriticalSection(&host->address_lock);\n'
+    '\t\treturn 0;\n'
+    '\t}\n'
+    '\thost->pending_address = next;\n'
+    '\thost->has_pending = 1;\n'
+    '\tLeaveCriticalSection(&host->address_lock);\n'
+    '\n'
+    '\tMIB_UNICASTIPADDRESS_ROW row;\n'
+    '\tInitializeUnicastIpAddressEntry(&row);\n'
+    '\trow.InterfaceLuid = host->luid;\n'
+    '\trow.Address.Ipv6.sin6_family = AF_INET6;\n'
+    '\trow.Address.Ipv6.sin6_addr = next;\n'
+    '\trow.OnLinkPrefixLength = LINK_LOCAL_PREFIX_BITS;\n'
+    '\trow.DadState = IpDadStatePreferred;\n'
+    '\tDWORD error = CreateUnicastIpAddressEntry(&row);\n'
+    '\tif (error != NO_ERROR && error != ERROR_OBJECT_ALREADY_EXISTS) {\n'
+    '\t\tEnterCriticalSection(&host->address_lock);\n'
+    '\t\thost->has_pending = 0;\n'
+    '\t\tLeaveCriticalSection(&host->address_lock);\n'
+    '\t\tfprintf(stderr, "awdl0 IPv6 rotate CreateUnicastIpAddressEntry failed (error %lu)\\n",\n'
+    '\t\t\terror);\n'
+    '\t\treturn -1;\n'
+    '\t}\n'
+    '\n'
+    '\tEnterCriticalSection(&host->address_lock);\n'
+    '\thost->address = next;\n'
+    '\thost->has_pending = 0;\n'
+    '\tLeaveCriticalSection(&host->address_lock);\n'
+    '\n'
+    '\tremove_other_link_local(host);\n'
+    '\treturn 0;\n'
+    '}\n',
+    'host_if.c thread-safe remove_other_link_local and host_if_set_address',
+)
+patch_once(
+    host_if_c,
+    'row->InterfaceLuid.Value != host->luid.Value',
+    'static VOID CALLBACK on_address_change(PVOID context, PMIB_UNICASTIPADDRESS_ROW row,\n'
+    '\t\t\t\t       MIB_NOTIFICATION_TYPE type) {\n'
+    '\t(void) row;\n'
+    '\tif (type != MibDeleteInstance)\n'
+    '\t\tremove_other_link_local(context);\n'
+    '}\n',
+    'static VOID CALLBACK on_address_change(PVOID context, PMIB_UNICASTIPADDRESS_ROW row,\n'
+    '\t\t\t\t       MIB_NOTIFICATION_TYPE type) {\n'
+    '\tstruct host_if *host = context;\n'
+    '\tif (row && row->InterfaceLuid.Value != host->luid.Value)\n'
+    '\t\treturn;\n'
+    '\tif (type != MibDeleteInstance)\n'
+    '\t\tremove_other_link_local(host);\n'
+    '}\n',
+    'host_if.c filter unrelated NIC notifications in on_address_change',
+)
+patch_once(
+    host_if_c,
+    'InitializeCriticalSection(&host->address_lock);',
+    '\tif (!host)\n'
+    '\t\treturn fail(host, error, error_len, "out of memory", ERROR_OUTOFMEMORY);\n'
+    '\tmemcpy(&host->address, address, sizeof(host->address));\n',
+    '\tif (!host)\n'
+    '\t\treturn fail(host, error, error_len, "out of memory", ERROR_OUTOFMEMORY);\n'
+    '\tInitializeCriticalSection(&host->address_lock);\n'
+    '\thost->lock_init = 1;\n'
+    '\tmemcpy(&host->address, address, sizeof(host->address));\n',
+    'host_if.c init address_lock',
+)
+patch_once(
+    host_if_c,
+    'DeleteCriticalSection(&host->address_lock);',
+    '\tif (host->dll)\n'
+    '\t\tFreeLibrary(host->dll);\n'
+    '\tfree(host);\n',
+    '\tif (host->dll)\n'
+    '\t\tFreeLibrary(host->dll);\n'
+    '\tif (host->lock_init)\n'
+    '\t\tDeleteCriticalSection(&host->address_lock);\n'
+    '\tfree(host);\n',
+    'host_if.c delete address_lock after CancelMibChangeNotify2',
+)
+
+patch_once(
+    win_internal_h,
+    'winawdl_rotate_host_and_radio',
+    'unsigned long long winawdl_unicast_rx(void);\n',
+    'unsigned long long winawdl_unicast_rx(void);\n'
+    'struct io_state;\n'
+    'struct ether_addr;\n'
+    '/* Hot-rotates radio MAC + Wintun IPv6 in place (zero adapter/radio restart). */\n'
+    'int winawdl_rotate_host_and_radio(struct io_state *io, struct ether_addr *new_mac);\n'
+    '/* Enables (default 1) or disables (-R) automatic black-hole MAC rotation. */\n'
+    'void winawdl_set_bh_rotation(int enable);\n'
+    'int winawdl_bh_rotation_enabled(void);\n',
+    'win_internal.h hot MAC rotation & watchdog toggle declarations',
+)
+patch_once(
+    io_win_c,
+    'winawdl_rotate_host_and_radio(struct io_state *io',
+    '/* The address the service asked for, or a random one. */\n'
+    'static int choose_ether_addr(struct ether_addr *addr) {\n'
+    '\tif (fixed_ether_addr_set) {\n'
+    '\t\t*addr = fixed_ether_addr;\n'
+    '\t\treturn 0;\n'
+    '\t}\n'
+    '\treturn random_ether_addr(addr);\n'
+    '}\n',
+    '/* The address the service asked for, or a random one. */\n'
+    'static int choose_ether_addr(struct ether_addr *addr) {\n'
+    '\tif (fixed_ether_addr_set) {\n'
+    '\t\t*addr = fixed_ether_addr;\n'
+    '\t\treturn 0;\n'
+    '\t}\n'
+    '\treturn random_ether_addr(addr);\n'
+    '}\n'
+    '\n'
+    'static int bh_rotation_enabled = 1;\n'
+    'static int has_cur_ip6;\n'
+    'static uint8_t cur_ip6[16];\n'
+    '\n'
+    'void winawdl_set_bh_rotation(int enable) {\n'
+    '\tbh_rotation_enabled = enable ? 1 : 0;\n'
+    '}\n'
+    '\n'
+    'int winawdl_bh_rotation_enabled(void) {\n'
+    '\treturn bh_rotation_enabled;\n'
+    '}\n'
+    '\n'
+    'int winawdl_rotate_host_and_radio(struct io_state *io, struct ether_addr *new_mac) {\n'
+    '\tif (!io || !wlan.radio || !new_mac)\n'
+    '\t\treturn -EINVAL;\n'
+    '\tstruct ether_addr old_mac = io->if_ether_addr;\n'
+    '\tstruct ether_addr cand;\n'
+    '\tint got = 0;\n'
+    '\tfor (int tries = 0; tries < 4; tries++) {\n'
+    '\t\tif (random_ether_addr(&cand) < 0)\n'
+    '\t\t\treturn -EIO;\n'
+    '\t\tif (memcmp(&cand, &old_mac, sizeof(cand)) != 0) {\n'
+    '\t\t\tgot = 1;\n'
+    '\t\t\tbreak;\n'
+    '\t\t}\n'
+    '\t}\n'
+    '\tif (!got)\n'
+    '\t\treturn -EIO;\n'
+    '\n'
+    '\t/* 1. Update radio MAC first (resets radio HW MAC/BA/retry state in place). */\n'
+    '\tif (radio_client_send(wlan.radio, RADIO_LINK_SET_ADDRESS,\n'
+    '\t\t\t      cand.ether_addr_octet, ETHER_ADDR_LEN) < 0)\n'
+    '\t\treturn -EIO;\n'
+    '\n'
+    '\t/* 2. Swap Wintun IPv6 link-local in place (gives radio pipe time to apply). */\n'
+    '\tstruct in6_addr new_in6;\n'
+    '\trfc4291_addr(&cand, &new_in6);\n'
+    '\tif (host && host_if_set_address(host, new_in6.s6_addr) < 0) {\n'
+    '\t\t/* Roll back radio MAC if Windows IP Helper rejected the new IPv6. */\n'
+    '\t\tradio_client_send(wlan.radio, RADIO_LINK_SET_ADDRESS,\n'
+    '\t\t\t\t  old_mac.ether_addr_octet, ETHER_ADDR_LEN);\n'
+    '\t\treturn -EIO;\n'
+    '\t}\n'
+    '\n'
+    '\t/* 3. Drop half-merged segments for the retired IPv6 & update allowlist. */\n'
+    '\tmemset(&merge, 0, sizeof(merge));\n'
+    '\tmemcpy(cur_ip6, new_in6.s6_addr, sizeof(cur_ip6));\n'
+    '\thas_cur_ip6 = 1;\n'
+    '\tio->if_ether_addr = cand;\n'
+    '\t*new_mac = cand;\n'
+    '\treturn 0;\n'
+    '}\n',
+    'io_win.c winawdl_rotate_host_and_radio implementation',
+)
+patch_once(
+    io_win_c,
+    'memcpy(cur_ip6, address.s6_addr, sizeof(cur_ip6));',
+    '\tif (!host) {\n'
+    '\t\tlog_warn("no host interface, AWDL data will be dropped: %s", error);\n'
+    '\t\treturn;\n'
+    '\t}\n'
+    '\tstate->host_fd = ev_win_fd_for_handle(host_if_read_event(host));\n',
+    '\tif (!host) {\n'
+    '\t\tlog_warn("no host interface, AWDL data will be dropped: %s", error);\n'
+    '\t\treturn;\n'
+    '\t}\n'
+    '\tmemcpy(cur_ip6, address.s6_addr, sizeof(cur_ip6));\n'
+    '\thas_cur_ip6 = 1;\n'
+    '\tstate->host_fd = ev_win_fd_for_handle(host_if_read_event(host));\n',
+    'io_win.c record initial cur_ip6 allowlist',
+)
+patch_once(
+    io_win_c,
+    'if (has_cur_ip6 && packet_len >= 40 && packet[8] == 0xfe && packet[9] == 0x80 &&',
+    '\t\tint packet_len = host_if_read(host, packet);\n'
+    '\t\tif (packet_len == 0)\n'
+    '\t\t\treturn -EWOULDBLOCK;\n'
+    '\t\tint frame_len = host_frame_from_ip6(\n',
+    '\t\tint packet_len = host_if_read(host, packet);\n'
+    '\t\tif (packet_len == 0)\n'
+    '\t\t\treturn -EWOULDBLOCK;\n'
+    '\t\t/* Drop lingering packets from any retired or auto-assigned link-local IPv6. */\n'
+    '\t\tif (has_cur_ip6 && packet_len >= 40 && packet[8] == 0xfe && packet[9] == 0x80 &&\n'
+    '\t\t    memcmp(packet + 8, cur_ip6, 16) != 0)\n'
+    '\t\t\tcontinue;\n'
+    '\t\tint frame_len = host_frame_from_ip6(\n',
+    'io_win.c drop stale packets from non-current link-local IPv6',
+)
+
+owl_peers_h = root / 'upstream' / 'owl' / 'src' / 'peers.h'
+owl_peers_c = root / 'upstream' / 'owl' / 'src' / 'peers.c'
+patch_once(
+    owl_peers_h,
+    'signed char last_rssi;',
+    '\tuint8_t version;\n'
+    '\tuint8_t devclass;\n',
+    '\tuint8_t version;\n'
+    '\tuint8_t devclass;\n'
+    '\tsigned char last_rssi;\n',
+    'owl peers.h record latest Action-frame RSSI per peer for black-hole watchdog',
+)
+patch_once(
+    owl_peers_c,
+    'peer->last_rssi = 0;',
+    '\tpeer->devclass = 0;\n'
+    '\tpeer->version = 0;\n',
+    '\tpeer->devclass = 0;\n'
+    '\tpeer->version = 0;\n'
+    '\tpeer->last_rssi = 0;\n',
+    'owl peers.c zero-initialize last_rssi in awdl_peer_new',
+)
+patch_once(
+    owl_rx_c,
+    'peer->last_rssi = rssi;',
+    '\tlog_trace("awdl_action: receive %s from %s (rssi %d)", awdl_frame_as_str(subtype), ether_ntoa(&peer->addr), rssi);\n',
+    '\tpeer->last_rssi = rssi;\n'
+    '\tlog_trace("awdl_action: receive %s from %s (rssi %d)", awdl_frame_as_str(subtype), ether_ntoa(&peer->addr), rssi);\n',
+    'owl rx.c store latest Action-frame RSSI on peer',
+)
+
+patch_once(
+    owl_core_c,
+    '#include "bh_watchdog.h"',
+    '#include "schedule.h"\n',
+    '#include "schedule.h"\n'
+    '#include "bh_watchdog.h"\n'
+    '#include "win_internal.h"\n',
+    'owl core.c include bh_watchdog.h and win_internal.h',
+)
+patch_once(
+    owl_core_c,
+    'static struct bh_watchdog g_bh_wd;',
+    '#define POLL_NEW_UNICAST 0x1\n'
+    '#define POLL_NEW_MULTICAST 0x2\n',
+    '#define POLL_NEW_UNICAST 0x1\n'
+    '#define POLL_NEW_MULTICAST 0x2\n'
+    '\n'
+    'static struct bh_watchdog g_bh_wd;\n'
+    'static uint64_t g_psf_burst_until_us;\n'
+    '\n'
+    'static void awdl_check_blackhole(struct daemon_state *state, const struct awdl_peer *peer,\n'
+    '\t\t\t\t uint64_t now) {\n'
+    '\tif (!bh_watchdog_on_tx(&g_bh_wd, peer->addr.ether_addr_octet, now, peer->last_update,\n'
+    '\t\t\t       (int) peer->last_rssi))\n'
+    '\t\treturn;\n'
+    '\tstruct ether_addr old_mac = state->io.if_ether_addr;\n'
+    '\tstruct ether_addr new_mac;\n'
+    '\tif (winawdl_rotate_host_and_radio(&state->io, &new_mac) < 0) {\n'
+    '\t\tlog_warn("unicast black hole detected, but hot MAC rotation failed; backing off 5 s");\n'
+    '\t\tbh_watchdog_note_failed(&g_bh_wd, now);\n'
+    '\t\treturn;\n'
+    '\t}\n'
+    '\tstate->awdl_state.self_address = new_mac;\n'
+    '\tstate->awdl_state.election.self_addr = new_mac;\n'
+    '\tif (state->awdl_state.election.height == 0) {\n'
+    '\t\tstate->awdl_state.election.master_addr = new_mac;\n'
+    '\t\tstate->awdl_state.election.sync_addr = new_mac;\n'
+    '\t}\n'
+    '\tstate->awdl_state.sequence_number = 0;\n'
+    '\tstate->ieee80211_state.sequence_number = 0;\n'
+    '\t/* Discard queued multicast frames stamped with the retired MAC. */\n'
+    '\twhile (!circular_buf_empty(state->tx_queue_multicast)) {\n'
+    '\t\tvoid *stale = NULL;\n'
+    '\t\tif (circular_buf_get(state->tx_queue_multicast, &stale, 0) == 0 && stale)\n'
+    '\t\t\tbuf_free((struct buf *) stale);\n'
+    '\t}\n'
+    '\tbh_watchdog_note_rotated(&g_bh_wd, now);\n'
+    '\tchar old_s[18], new_s[18], peer_s[18];\n'
+    '\tsnprintf(old_s, sizeof(old_s), "%s", ether_ntoa(&old_mac));\n'
+    '\tsnprintf(new_s, sizeof(new_s), "%s", ether_ntoa(&new_mac));\n'
+    '\tsnprintf(peer_s, sizeof(peer_s), "%s", ether_ntoa(&peer->addr));\n'
+    '\tlog_warn("unicast black hole detected (%u unanswered tx over %llu ms while peer %s active, rssi=%d); "\n'
+    '\t\t "rotated AWDL MAC %s -> %s (rotation #%u)",\n'
+    '\t\t g_bh_wd.trigger_tx, (unsigned long long) (g_bh_wd.trigger_elapsed_us / 1000ULL),\n'
+    '\t\t peer_s, (int) peer->last_rssi, old_s, new_s, g_bh_wd.rotate_count);\n'
+    '\t/* Briefly emit PSFs for 2.5 s alongside MIFs so an idle peer (present=3/16)\n'
+    '\t * executes PEER_ADD(new_mac) promptly instead of waiting 10-18 s on MIF alone. */\n'
+    '\tg_psf_burst_until_us = now + 2500000ULL;\n'
+    '\tif (awdl_chan_num(state->awdl_state.channel.current, state->awdl_state.channel.enc) > 0) {\n'
+    '\t\tawdl_send_action(state, AWDL_ACTION_PSF);\n'
+    '\t\tawdl_send_action(state, AWDL_ACTION_MIF);\n'
+    '\t}\n'
+    '}\n',
+    'owl core.c awdl_check_blackhole hot MAC rotation handler',
+)
+patch_once(
+    owl_core_c,
+    'bh_watchdog_on_rx(&g_bh_wd, clock_time_us());',
+    '\tfor (struct buf **packet = packets; packet < data.next; packet++) {\n'
+    '\t\tif (result == RX_OK)\n'
+    '\t\t\thost_send(&state->io, buf_data(*packet), buf_len(*packet));\n'
+    '\t\tbuf_free(*packet);\n'
+    '\t}\n',
+    '\tfor (struct buf **packet = packets; packet < data.next; packet++) {\n'
+    '\t\tif (result == RX_OK) {\n'
+    '\t\t\tif (buf_len(*packet) >= ETHER_LENGTH &&\n'
+    '\t\t\t    memcmp(buf_data(*packet), state->awdl_state.self_address.ether_addr_octet,\n'
+    '\t\t\t           ETHER_ADDR_LEN) == 0) {\n'
+    '\t\t\t\tg_psf_burst_until_us = 0;\n'
+    '\t\t\t\tbh_watchdog_on_rx(&g_bh_wd, clock_time_us());\n'
+    '\t\t\t}\n'
+    '\t\t\thost_send(&state->io, buf_data(*packet), buf_len(*packet));\n'
+    '\t\t}\n'
+    '\t\tbuf_free(*packet);\n'
+    '\t}\n',
+    'owl core.c reset black-hole watchdog on over-the-air unicast RX addressed to self',
+)
+patch_once(
+    owl_core_c,
+    'bh_watchdog_eth_expects_reply(',
+    '\t\t\t\tawdl_send_data(state->next, &state->io, &state->awdl_state, &state->ieee80211_state);\n'
+    '\t\t\t\tbuf_free(state->next);\n'
+    '\t\t\t\tstate->next = NULL;\n'
+    '\t\t\t\tstate->awdl_state.stats.tx_data_unicast++;\n',
+    '\t\t\t\tint expect_reply = bh_watchdog_eth_expects_reply(buf_data(state->next), buf_len(state->next));\n'
+    '\t\t\t\tint tx_rc = awdl_send_data(state->next, &state->io, &state->awdl_state, &state->ieee80211_state);\n'
+    '\t\t\t\tbuf_free(state->next);\n'
+    '\t\t\t\tstate->next = NULL;\n'
+    '\t\t\t\tstate->awdl_state.stats.tx_data_unicast++;\n'
+    '\t\t\t\tif (expect_reply && tx_rc == TX_OK)\n'
+    '\t\t\t\t\tawdl_check_blackhole(state, peer, now);\n',
+    'owl core.c run black-hole watchdog on reply-expecting unicast TX (TCP / ICMPv6 Echo)',
+)
+patch_once(
+    owl_core_c,
+    'bh_watchdog_init(&g_bh_wd, winawdl_bh_rotation_enabled());',
+    '\tstate->next = NULL;\n'
+    '\tstate->tx_queue_multicast = circular_buf_init(16);\n',
+    '\tbh_watchdog_init(&g_bh_wd, winawdl_bh_rotation_enabled());\n'
+    '\tg_psf_burst_until_us = 0;\n'
+    '\tstate->next = NULL;\n'
+    '\tstate->tx_queue_multicast = circular_buf_init(16);\n',
+    'owl core.c init bh_watchdog in awdl_init',
+)
+
+patch_once(
+    main_c,
+    'getopt(argc, argv, "a:c:nrs:lj:HM:Rv")',
+    '\twhile ((option = getopt(argc, argv, "a:c:nrs:lj:HM:v")) != -1) {\n',
+    '\twhile ((option = getopt(argc, argv, "a:c:nrs:lj:HM:Rv")) != -1) {\n',
+    'main.c getopt -R (disable auto MAC rotation)',
+)
+patch_once(
+    main_c,
+    "option == 'R'",
+    "\t\t} else if (option == 'M') {\n"
+    '\t\t\thost_mtu = (unsigned long) atoi(optarg);\n'
+    '\t\t\thost_if_set_mtu(host_mtu);\n'
+    "\t\t} else if (option == 'a') {\n",
+    "\t\t} else if (option == 'M') {\n"
+    '\t\t\thost_mtu = (unsigned long) atoi(optarg);\n'
+    '\t\t\thost_if_set_mtu(host_mtu);\n'
+    "\t\t} else if (option == 'R') {\n"
+    '\t\t\twinawdl_set_bh_rotation(0);\n'
+    "\t\t} else if (option == 'a') {\n",
+    'main.c handle -R flag',
+)
+patch_once(
+    main_c,
+    '[-R]',
+    '\t\t\t\t"usage: %s [-c 6|44|149] [-a mac] [-n] [-r] [-s 1|2] [-l] [-j us] [-v] "\n',
+    '\t\t\t\t"usage: %s [-c 6|44|149] [-a mac] [-H] [-M mtu] [-R] [-n] [-r] "\n'
+    '\t\t\t\t"[-s 1|2] [-l] [-j us] [-v] "\n',
+    'main.c usage -R',
+)
+patch_once(
+    main_c,
+    'automatic black-hole MAC rotation disabled (-R)',
+    '\tif (enable_he || host_mtu != 1450)\n'
+    '\t\tlog_info("experimental high-throughput: HE80=%d, MTU=%lu", enable_he, host_mtu);\n',
+    '\tif (enable_he || host_mtu != 1450)\n'
+    '\t\tlog_info("experimental high-throughput: HE80=%d, MTU=%lu", enable_he, host_mtu);\n'
+    '\tif (!winawdl_bh_rotation_enabled())\n'
+    '\t\tlog_info("automatic black-hole MAC rotation disabled (-R)");\n',
+    'main.c log when -R disables rotation',
+)
+
+awdl_cmake = root / 'awdl' / 'CMakeLists.txt'
+patch_once(
+    awdl_cmake,
+    'bh_watchdog_test',
+    'add_executable(redact_test tests/redact_test.c win/redact.c)\n'
+    'target_include_directories(redact_test PRIVATE win)\n'
+    'target_compile_options(redact_test PRIVATE -Wall -Wextra -Werror)\n'
+    'target_link_options(redact_test PRIVATE -static)\n',
+    'add_executable(redact_test tests/redact_test.c win/redact.c)\n'
+    'target_include_directories(redact_test PRIVATE win)\n'
+    'target_compile_options(redact_test PRIVATE -Wall -Wextra -Werror)\n'
+    'target_link_options(redact_test PRIVATE -static)\n'
+    '\n'
+    'add_executable(bh_watchdog_test tests/bh_watchdog_test.c)\n'
+    'target_include_directories(bh_watchdog_test PRIVATE win)\n'
+    'target_compile_options(bh_watchdog_test PRIVATE -Wall -Wextra -Werror)\n'
+    'target_link_options(bh_watchdog_test PRIVATE -static)\n'
+    '\n'
+    'add_executable(slave_frame_test tests/slave_frame_test.c compat/ether.c)\n'
+    'target_compile_options(slave_frame_test PRIVATE -Wall -Wextra -Werror)\n'
+    'target_link_libraries(slave_frame_test PRIVATE awdl)\n'
+    'target_link_options(slave_frame_test PRIVATE -static)\n',
+    'CMakeLists.txt add bh_watchdog_test and slave_frame_test',
 )

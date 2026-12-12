@@ -905,6 +905,8 @@ int main(int argc, char **argv) {
   awdl_tx::RxStallTracker rx_stall;
   rx_stall.reset_baseline(now_us(), 0, 0);
   uint8_t tx_addba_token = 0;
+  std::array<uint8_t, 6> prev_own_mac{};
+  bool has_prev_mac = false;
 
   while (!g_quit_requested) {
     size_t tx_sent = 0;
@@ -955,8 +957,31 @@ int main(int argc, char **argv) {
           rx_stall.reset_baseline(now_us(), rx_total - rx_self, rx_ambient);
         }
       } else if (c.type == RADIO_LINK_SET_ADDRESS && c.payload.size() >= 6) {
+        const bool had_mac = (own_mac[0] | own_mac[1] | own_mac[2] |
+                              own_mac[3] | own_mac[4] | own_mac[5]) != 0;
         const bool mac_changed = std::memcmp(own_mac.data(), c.payload.data(), 6) != 0;
         dev.kick_tx();
+        if (had_mac && mac_changed) {
+          prev_own_mac = own_mac;
+          has_prev_mac = true;
+          /* In-place AWDL MAC rotation (#231): drop retired-MAC queued TX and
+           * reset per-MAC Block Ack / sequence state before updating firmware. */
+          for (auto it = awdl_tx_q.begin(); it != awdl_tx_q.end();) {
+            const uint8_t *f = nullptr;
+            size_t fl = 0;
+            mtk::TxParams tp{};
+            if (mtk::parse_tx_radiotap(it->payload.data(), it->payload.size(), f, fl, tp) &&
+                fl >= 16 && std::memcmp(f + 10, prev_own_mac.data(), 6) == 0) {
+              it = awdl_tx_q.erase(it);
+            } else {
+              ++it;
+            }
+          }
+          unicast_q.clear();
+          addba_responses.clear();
+          ba_reorder.clear();
+          /* Per-peer sequence / BA / gate state: peers.on_local_mac_changed() below. */
+        }
         std::memcpy(own_mac.data(), c.payload.data(), 6);
         dev.set_address(own_mac.data());
         if (mac_changed) {
@@ -988,6 +1013,20 @@ int main(int argc, char **argv) {
         size_t flen = 0;
         mtk::TxParams tx_params{};
         if (mtk::parse_tx_radiotap(c.payload.data(), c.payload.size(), frame, flen, tx_params)) {
+          if (flen >= 16 &&
+              (own_mac[0] | own_mac[1] | own_mac[2] | own_mac[3] | own_mac[4] | own_mac[5]) != 0 &&
+              std::memcmp(frame + 10, own_mac.data(), 6) != 0) {
+            if (has_prev_mac && std::memcmp(frame + 10, prev_own_mac.data(), 6) == 0) {
+              /* Stale frame emitted right before MAC rotation; drop immediately. */
+              awdl_tx_q.pop_front();
+              continue;
+            }
+            /* Post-rotation SHM TX arrived slightly ahead of Named Pipe SET_ADDRESS;
+             * yield briefly (<= 50 ms) so the control command lands before transmitting. */
+            if (now >= c.at_us && now - c.at_us < 50000u) {
+              break;
+            }
+          }
           const bool is_data = (frame[0] & 0x0cu) == 0x08u;
           const bool is_unicast = flen >= 10 && (frame[4] & 1u) == 0;
           if (!is_data && now > c.at_us && now - c.at_us > 40000) {

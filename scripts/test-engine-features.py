@@ -1019,5 +1019,541 @@ class AbandonedAskAndPrepGraceTests(unittest.TestCase):
         self.assertEqual([c for c in events.say.call_args_list if c.args == ('lost',)], [])
 
 
+class LocalAddressRotationTests(unittest.TestCase):
+    def test_watch_link_same_ifindex_rotates_in_place_and_updates_browser_filter(self):
+        eng = object.__new__(engine.Engine)
+        eng.events = mock.Mock()
+        eng.loopback = False
+        eng.stopping = threading.Event()
+        eng.scope = None
+        eng._lock = threading.Lock()
+        eng._link_poll_lock = threading.Lock()
+        eng._link_current = None
+        eng._next_bind = 0.0
+        eng.receiving = mock.Mock()
+        eng.receiving.server = None
+        order = []
+        eng.receiving.update_address.side_effect = lambda idx, addr: order.append(('receiving', idx, addr)) or True
+
+        def fake_start(_index, _addr):
+            eng.receiving.server = object()
+            return True
+
+        eng.receiving.start.side_effect = fake_start
+
+        eng.looking = engine.Looking(eng.events, None, None)
+        eng.looking.link = mock.Mock()
+        fake_browser = mock.Mock()
+        fake_browser.update_own_address.side_effect = lambda addr: order.append(('browser', addr))
+        eng.looking._browser = fake_browser
+        unnamed = engine.Peer('fe80::peer', 8770)
+        unnamed.next_probe = 999999.0
+        eng.looking._peers['fe80::peer'] = unnamed
+
+        states = iter([
+            (16, 'fe80::1111'),
+            (16, 'fe80::2222'),  # same ifIndex rotation -> in-place update
+            (17, 'fe80::3333'),  # different ifIndex -> full stop/restart
+        ])
+
+        def fake_found():
+            nxt = next(states, None)
+            if nxt is None:
+                eng.stopping.set()
+                return (17, 'fe80::3333')
+            return nxt
+
+        eng._found = fake_found
+        with mock.patch.object(eng.stopping, 'wait', side_effect=lambda _t: eng.stopping.is_set()):
+            eng._watch_link()
+
+        eng.receiving.update_address.assert_called_once_with(16, 'fe80::2222')
+        fake_browser.update_own_address.assert_called_once_with('fe80::2222')
+        self.assertEqual(order, [('browser', 'fe80::2222'), ('receiving', 16, 'fe80::2222')])
+        self.assertEqual(unnamed.next_probe, 0.0)
+        self.assertEqual(eng.looking.addr_gen, 1)
+        # Only initial up (ifIndex 16) and ifIndex change (17) emit 'link' and stop/restart;
+        # the same-ifIndex rotation (fe80::1111 -> fe80::2222) did neither.
+        self.assertEqual(eng.looking.link.call_args_list, [mock.call(16), mock.call(17)])
+        self.assertEqual(eng.events.say.call_args_list, [mock.call('link', up=True), mock.call('link', up=True)])
+
+    def test_sync_local_address_reconciles_rotation_synchronously(self):
+        eng = object.__new__(engine.Engine)
+        eng.events = mock.Mock()
+        eng.loopback = False
+        eng.stopping = threading.Event()
+        eng._lock = threading.Lock()
+        eng._link_poll_lock = threading.Lock()
+        eng._link_current = (16, 'fe80::1111')
+        eng._next_bind = 999.0
+        eng.receiving = mock.Mock()
+        order = []
+        eng.receiving.update_address.side_effect = lambda idx, addr: order.append(('receiving', idx, addr)) or True
+        eng.looking = engine.Looking(eng.events, None, None)
+        fake_browser = mock.Mock()
+        fake_browser.update_own_address.side_effect = lambda addr: order.append(('browser', addr))
+        eng.looking._browser = fake_browser
+        eng._found = mock.Mock(side_effect=[(16, 'fe80::2222'), (16, 'fe80::2222')])
+
+        self.assertTrue(eng.sync_local_address())
+        self.assertEqual(eng.looking.addr_gen, 1)
+        eng.receiving.update_address.assert_called_once_with(16, 'fe80::2222')
+        fake_browser.update_own_address.assert_called_once_with('fe80::2222')
+        self.assertEqual(order, [('browser', 'fe80::2222'), ('receiving', 16, 'fe80::2222')])
+        # Subsequent call with same address is a no-op (prevents false second-rotation detection).
+        self.assertFalse(eng.sync_local_address())
+        self.assertEqual(eng.looking.addr_gen, 1)
+
+    def test_probe_fast_retries_local_address_rotation_without_ble_repulse(self):
+        events = mock.Mock()
+        looking = engine.Looking(events, mock.Mock(), None)
+        looking.repulse_beacon = mock.Mock(return_value=True)
+        peer = engine.Peer('fe80::peer', 8770)
+        looking._peers['p1'] = peer
+        stop = threading.Event()
+        calls = [
+            sender.Unreachable('tcp:8770 [WinError 10053] software in your host machine aborted'),
+            ('Air iPhone', 'iPhone'),
+        ]
+
+        def fake_identity(*_args, **_kwargs):
+            nxt = calls.pop(0)
+            if isinstance(nxt, Exception):
+                raise nxt
+            return nxt
+
+        with mock.patch.object(sender, 'receiver_identity', side_effect=fake_identity), \
+                mock.patch.object(stop, 'wait', return_value=False) as wait_mock:
+            looking._probe('p1', peer, 16, stop)
+
+        self.assertEqual(peer.name, 'Air iPhone')
+        wait_mock.assert_called_once_with(1.8)
+        looking.repulse_beacon.assert_not_called()
+        events.say.assert_called_once_with('peer', id='p1', name='Air iPhone', model='iPhone', address='fe80::peer')
+
+    def test_sending_retries_rotation_past_initial_deadline_and_keeps_icon(self):
+        jp2 = b'\x00\x00\x00\x0cjP  \r\n\x87\n' + b'\x03' * 32
+        peer = SimpleNamespace(address='fe80::peer', port=8770, name='Air iPhone')
+        events = mock.Mock()
+        looking = engine.Looking(events, None, None)
+        looking.peer = mock.Mock(return_value=peer)
+        looking.find = mock.Mock(return_value=None)
+        looking.repulse_beacon = mock.Mock(return_value=True)
+        looking.keep_alive = mock.Mock()
+        looking.release_hold = mock.Mock()
+        sending = engine.Sending(events, SimpleNamespace(name='NekoPC'), looking, context=None)
+        watch = engine.SendWatch(events, 's-rot', 100)
+        watch.peer_key = 'p1'
+        sending._watches['s-rot'] = watch
+
+        clock = SimpleNamespace(now=100.0)
+        seen_icons = []
+
+        def fake_deliver(addr, port, scope, ctx, name, files, w, **kwargs):
+            seen_icons.append(kwargs.get('file_icon'))
+            if len(seen_icons) == 1:
+                clock.now += 14.0  # past initial 12 s retry_deadline, still inside 35 s hard_deadline
+                err = OSError('local address rotated')
+                err.winerror = 10053
+                raise err
+            w.connected(SimpleNamespace(sock=None))
+            w.accepted(100)
+            return engine.sender.SENT
+
+        with mock.patch.object(engine.sender, 'deliver', side_effect=fake_deliver), \
+                mock.patch.object(engine.time, 'monotonic', side_effect=lambda: clock.now), \
+                mock.patch.object(engine.time, 'sleep'):
+            sending._run(watch, peer, [], 16, file_icon=jp2)
+
+        self.assertEqual(seen_icons, [jp2, jp2])
+        looking.repulse_beacon.assert_any_call('send_rotated')
+        looking.repulse_beacon.assert_any_call('post_send')
+        events.say.assert_any_call('send', id='s-rot', state=engine.sender.SENT, total=100, done=100)
+
+    def test_sending_retries_mid_ask_rotation_abort_but_not_after_accept(self):
+        peer = SimpleNamespace(address='fe80::peer', port=8770, name='Air iPhone')
+        events = mock.Mock()
+        looking = engine.Looking(events, None, None)
+        looking.peer = mock.Mock(return_value=peer)
+        looking.find = mock.Mock(return_value=None)
+        looking.repulse_beacon = mock.Mock(return_value=True)
+        looking.keep_alive = mock.Mock()
+        looking.release_hold = mock.Mock()
+        sending = engine.Sending(events, SimpleNamespace(name='NekoPC'), looking, context=None)
+
+        # Case 1: aborted mid-/Ask (connected, not yet accepted) -> retries and succeeds.
+        w1 = engine.SendWatch(events, 's-mid-ask', 100)
+        w1.peer_key = 'p1'
+        sending._watches['s-mid-ask'] = w1
+        calls = []
+
+        def deliver_mid_ask(addr, port, scope, ctx, name, files, w):
+            calls.append(1)
+            w.connected(SimpleNamespace(sock=None))
+            if len(calls) == 1:
+                err = ConnectionAbortedError('software in your host machine aborted')
+                err.winerror = 10053
+                raise err
+            w.accepted(100)
+            return engine.sender.SENT
+
+        with mock.patch.object(engine.sender, 'deliver', side_effect=deliver_mid_ask), \
+                mock.patch.object(engine.time, 'sleep'):
+            sending._run(w1, peer, [], 16)
+
+        self.assertEqual(len(calls), 2)
+        events.say.assert_any_call('send', id='s-mid-ask', state=engine.sender.SENT, total=100, done=100)
+
+        # Case 2: aborted AFTER accepted (mid-upload) -> must NOT retry.
+        w2 = engine.SendWatch(events, 's-post-accept', 100)
+        w2.peer_key = 'p1'
+        sending._watches['s-post-accept'] = w2
+        calls2 = []
+
+        def deliver_post_accept(addr, port, scope, ctx, name, files, w):
+            calls2.append(1)
+            w.connected(SimpleNamespace(sock=None))
+            w.accepted(100)
+            err = ConnectionAbortedError('software in your host machine aborted')
+            err.winerror = 10053
+            raise err
+
+        with mock.patch.object(engine.sender, 'deliver', side_effect=deliver_post_accept), \
+                mock.patch.object(engine.time, 'sleep'):
+            sending._run(w2, peer, [], 16)
+
+        self.assertEqual(len(calls2), 1)
+        events.say.assert_any_call(
+            'send', id='s-post-accept', state='failed', total=100, reason='broken',
+            detail='software in your host machine aborted',
+        )
+
+
+class UploadKeepaliveAndDisconnectTests(unittest.TestCase):
+    def test_upload_enables_keepalive_tight_timeout_and_clean_disconnect(self):
+        import errno
+        import socket
+        import ssl
+
+        self.assertEqual(transfer.READ_IDLE_TIMEOUT_SECONDS, 120)
+        self.assertEqual(transfer.UPLOAD_READ_IDLE_TIMEOUT_SECONDS, 45)
+
+        fake_sock = mock.Mock()
+        ioctls = []
+        timeouts = []
+        fake_sock.ioctl.side_effect = lambda cmd, vals: ioctls.append((cmd, vals))
+        fake_sock.settimeout.side_effect = lambda t: timeouts.append(t)
+
+        handler = receiver.Handler.__new__(receiver.Handler)
+        handler.path = '/Upload'
+        handler.client_address = ('fe80::1', 50000, 0, 16)
+        handler.headers = {
+            'Content-Type': 'application/x-dvzip',
+            'Transfer-Encoding': 'chunked',
+            'TransferID': 'T-TEST-10053',
+            'TotalBytes': '31163825',
+        }
+        handler.request = fake_sock
+        handler.rfile = mock.Mock()
+        handler.close_connection = False
+        handler.accepted = object()
+        handler.reject = mock.Mock()
+        handler.send_response_only = mock.Mock()
+        handler.end_headers = mock.Mock()
+
+        watcher = mock.Mock()
+        watcher.bind_abort = None
+        watcher.upload_started.return_value = SimpleNamespace(cancelled=False)
+        with tempfile.TemporaryDirectory() as tmp:
+            handler.server = SimpleNamespace(
+                settings=SimpleNamespace(dest=tmp, max_receive_percent=30),
+                watcher=watcher,
+            )
+            err_10053 = ConnectionAbortedError(10053, 'Software caused connection abort')
+            with mock.patch.object(handler, 'receive_archive', side_effect=err_10053):
+                handler.handle_upload()
+
+        if hasattr(socket, 'SIO_KEEPALIVE_VALS'):
+            self.assertEqual(
+                ioctls,
+                [(socket.SIO_KEEPALIVE_VALS, (1, 5000, 1500)),
+                 (socket.SIO_KEEPALIVE_VALS, (0, 0, 0))],
+            )
+        self.assertEqual(timeouts[0], 45)
+        self.assertEqual(timeouts[-1], 120)
+
+        # Lowering READ_IDLE_TIMEOUT_SECONDS (e.g. in tests) must still bound upload idle timeout.
+        timeouts.clear()
+        handler.close_connection = False
+        handler.accepted = object()
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(transfer, 'READ_IDLE_TIMEOUT_SECONDS', 1):
+            handler.server = SimpleNamespace(
+                settings=SimpleNamespace(dest=tmp, max_receive_percent=30),
+                watcher=watcher,
+            )
+            with mock.patch.object(handler, 'receive_archive', side_effect=err_10053):
+                handler.handle_upload()
+        self.assertEqual(timeouts[0], 1)
+        self.assertEqual(timeouts[-1], 1)
+        watcher.upload_failed.reset_mock()
+        handler.close_connection = False
+        handler.accepted = object()
+        with tempfile.TemporaryDirectory() as tmp:
+            handler.server = SimpleNamespace(
+                settings=SimpleNamespace(dest=tmp, max_receive_percent=30),
+                watcher=watcher,
+            )
+            with mock.patch.object(handler, 'receive_archive', side_effect=err_10053):
+                handler.handle_upload()
+        handler.reject.assert_not_called()
+        self.assertTrue(handler.close_connection)
+        watcher.upload_failed.assert_called_once()
+        fail_reason = watcher.upload_failed.call_args.args[1]
+        self.assertIn('connection lost', fail_reason)
+        self.assertNotIn('storage failed', fail_reason)
+
+        # Windows keepalive drop raises plain OSError(winerror=10052 WSAENETRESET)
+        # (not ConnectionError in Python 3.12); ssl.SSLError must also report clean disconnect.
+        err_10052 = OSError(0, 'Connection broken due to keep-alive activity detecting a failure')
+        err_10052.winerror = 10052
+        for net_err in (err_10052, ssl.SSLError('unexpected record during read')):
+            with self.subTest(err=type(net_err).__name__):
+                handler.reject.reset_mock()
+                watcher.upload_failed.reset_mock()
+                handler.close_connection = False
+                handler.accepted = object()
+                with tempfile.TemporaryDirectory() as tmp:
+                    handler.server = SimpleNamespace(
+                        settings=SimpleNamespace(dest=tmp, max_receive_percent=30),
+                        watcher=watcher,
+                    )
+                    with mock.patch.object(handler, 'receive_archive', side_effect=net_err):
+                        handler.handle_upload()
+                handler.reject.assert_not_called()
+                self.assertTrue(handler.close_connection)
+                watcher.upload_failed.assert_called_once()
+                self.assertIn('connection lost', watcher.upload_failed.call_args.args[1])
+                self.assertNotIn('storage failed', watcher.upload_failed.call_args.args[1])
+
+        # Local cancellation still takes precedence over socket disconnect errors.
+        handler.reject.reset_mock()
+        watcher.upload_failed.reset_mock()
+        handler.close_connection = False
+        handler.accepted = object()
+        watcher.upload_started.return_value = SimpleNamespace(cancelled=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            handler.server = SimpleNamespace(
+                settings=SimpleNamespace(dest=tmp, max_receive_percent=30),
+                watcher=watcher,
+            )
+            with mock.patch.object(handler, 'receive_archive', side_effect=err_10053):
+                handler.handle_upload()
+        handler.reject.assert_not_called()
+        watcher.upload_failed.assert_called_once()
+        self.assertEqual(watcher.upload_failed.call_args.args[1], 'cancelled')
+
+        # Genuine disk error (ENOSPC) must STILL report HTTP 507 storage failed.
+        handler.reject.reset_mock()
+        watcher.upload_failed.reset_mock()
+        handler.close_connection = False
+        handler.accepted = object()
+        watcher.upload_started.return_value = SimpleNamespace(cancelled=False)
+        with tempfile.TemporaryDirectory() as tmp:
+            handler.server = SimpleNamespace(
+                settings=SimpleNamespace(dest=tmp, max_receive_percent=30),
+                watcher=watcher,
+            )
+            with mock.patch.object(handler, 'receive_archive',
+                                   side_effect=OSError(errno.ENOSPC, 'No space left on device')):
+                handler.handle_upload()
+        handler.reject.assert_called_once()
+        self.assertEqual(handler.reject.call_args.args[0], 507)
+        self.assertIn('storage failed', watcher.upload_failed.call_args.args[1])
+
+    def test_sender_connection_enables_tcp_keepalive(self):
+        import socket
+
+        fake_sock = mock.Mock()
+        fake_ctx = mock.Mock()
+        fake_ctx.wrap_socket.return_value = fake_sock
+        conn = sender.Connection('fe80::1', 8770, 16, fake_ctx, 6)
+        with mock.patch.object(sender.socket, 'socket', return_value=fake_sock):
+            conn.connect()
+        if hasattr(socket, 'SIO_KEEPALIVE_VALS'):
+            fake_sock.ioctl.assert_called_with(socket.SIO_KEEPALIVE_VALS, (1, 8000, 2000))
+
+
+class HiddenWindowInboundGuardTests(unittest.TestCase):
+    def test_repeated_mdns_queries_while_idle_reannounce_and_probe(self):
+        events = mock.Mock()
+        args = SimpleNamespace(
+            name='NekoPC', model='MacBookPro18,3', dest='.', ask=False,
+            port=8771, flags=0x3fb, max_receive_percent=30,
+            iface='awdl0', loopback=False, keys='.', peer=[],
+        )
+        with mock.patch.object(engine.receiver, 'tls_context', return_value=mock.Mock()), \
+                mock.patch.object(engine.sender, 'client_context', return_value=mock.Mock()):
+            eng = engine.Engine(args, events)
+
+        eng.settings.interface_index = 16
+        ann = mock.Mock()
+        eng.receiving.announcer = ann
+        eng.receiving.sync_local_address = mock.Mock(return_value=True)
+        iphone_ip = 'fe80::4ca6:2cff:fe07:8530'
+        iphone_ip_full = 'FE80:0000:0000:0000:4CA6:2CFF:FE07:8530%16'
+        asked = {('_airdrop._tcp.local', mdns.TYPE_PTR)}
+        now_box = [200.0]
+
+        probed = []
+        with mock.patch.object(engine.time, 'monotonic', side_effect=lambda: now_box[0]), \
+                mock.patch.object(engine.threading, 'Thread',
+                                  side_effect=lambda *a, **kw: mock.Mock(start=lambda: probed.append(kw.get('args')))):
+            # Sub-0.30 s mDNSResponder burst must NOT fire re-announce or probe.
+            eng.receiving._on_mdns_query(iphone_ip, asked)
+            now_box[0] = 200.02
+            eng.receiving._on_mdns_query(iphone_ip, asked)
+            now_box[0] = 200.20
+            eng.receiving._on_mdns_query(iphone_ip, asked)
+            self.assertEqual(ann.schedule_reannounce.call_count, 0)
+            self.assertEqual(probed, [])
+
+            # Repeat query at +0.39 s while Looking is OFF -> BOTH staggered multicast+unicast
+            # re-announce and bounded unicast TCP probe fire.
+            now_box[0] = 200.39
+            eng.receiving._on_mdns_query(iphone_ip, asked)
+            ann.schedule_reannounce.assert_called_once_with(
+                0.13, unicast_target=(iphone_ip, mdns.PORT, 0, 16))
+            self.assertEqual(len(probed), 1)
+            self.assertEqual(probed[0][:2], (iphone_ip, 16))
+
+            # Per-peer reannounce cooldown must not starve a second peer.
+            neighbor_ip = 'fe80::408a:bcff:fe79:a94d'
+            now_box[0] = 200.50
+            eng.receiving._on_mdns_query(neighbor_ip, asked)
+            now_box[0] = 201.00
+            eng.receiving._on_mdns_query(neighbor_ip, asked)
+            self.assertEqual(ann.schedule_reannounce.call_count, 2)
+            self.assertEqual(ann.schedule_reannounce.call_args.kwargs['unicast_target'],
+                             (neighbor_ip, mdns.PORT, 0, 16))
+            eng.receiving._bh_probing.clear()
+            probed.pop()
+
+            # 15 s per-peer probe cooldown blocks immediate repeat.
+            now_box[0] = 204.0
+            eng.receiving._on_mdns_query(iphone_ip, asked)
+            self.assertEqual(len(probed), 1)
+
+            # Healthy inbound /Discover clears stale probe cooldown so a subsequent
+            # lock/unlock black hole heals immediately after the 10 s fresh window.
+            now_box[0] = 206.0
+            eng.incoming.discovered(iphone_ip_full)
+            self.assertNotIn(iphone_ip, eng.receiving._last_bh_probe)
+            now_box[0] = 207.0
+            eng.receiving._on_mdns_query(iphone_ip, asked)
+            now_box[0] = 208.2
+            eng.receiving._on_mdns_query(iphone_ip, asked)
+            self.assertEqual(len(probed), 1)
+
+            now_box[0] = 217.0
+            eng.receiving._on_mdns_query(iphone_ip, asked)
+            now_box[0] = 218.05
+            eng.receiving._on_mdns_query(iphone_ip, asked)
+            self.assertEqual(len(probed), 2)
+            eng.receiving._bh_probing.clear()
+
+            # Pending /Ask and active outbound send suppress inbound guard.
+            now_box[0] = 280.0
+            eng.incoming._waiting['r1'] = {'made': mock.Mock(), 'accept': False}
+            eng.receiving._on_mdns_query('fe80::1', asked)
+            now_box[0] = 281.2
+            eng.receiving._on_mdns_query('fe80::1', asked)
+            self.assertEqual(len(probed), 2)
+            eng.incoming._waiting.clear()
+
+            now_box[0] = 290.0
+            eng.sending._watches['s1'] = mock.Mock()
+            eng.receiving._on_mdns_query('fe80::2', asked)
+            now_box[0] = 291.2
+            eng.receiving._on_mdns_query('fe80::2', asked)
+            self.assertEqual(len(probed), 2)
+            eng.sending._watches.clear()
+
+            # Concurrent cap of 2 probes blocks a 3rd simultaneous peer.
+            now_box[0] = 300.0
+            for peer_n in ('fe80::a', 'fe80::b', 'fe80::c'):
+                eng.receiving._on_mdns_query(peer_n, asked)
+            now_box[0] = 301.2
+            for peer_n in ('fe80::a', 'fe80::b', 'fe80::c'):
+                eng.receiving._on_mdns_query(peer_n, asked)
+            self.assertEqual(len(probed), 4)
+            self.assertEqual(eng.receiving._bh_probing, {'fe80::a', 'fe80::b'})
+            eng.receiving._bh_probing.clear()
+
+            # Looking ON skips hidden-window probe.
+            now_box[0] = 350.0
+            eng.looking.wanted.set()
+            eng.receiving._on_mdns_query(iphone_ip, asked)
+            now_box[0] = 351.2
+            eng.receiving._on_mdns_query(iphone_ip, asked)
+            self.assertEqual(len(probed), 4)
+
+        # Rotation error during probe triggers sync_local_address + +0.45 s multicast+unicast re-announce.
+        eng.looking.wanted.clear()
+        ann.schedule_reannounce.reset_mock()
+        err_10053 = OSError(10053, 'Software caused connection abort')
+        err_10053.winerror = 10053
+        fake_sock = mock.Mock()
+        fake_sock.connect.side_effect = err_10053
+        eng.receiving._bh_probing.add(iphone_ip)
+        with mock.patch.object(engine.socket, 'socket', return_value=fake_sock):
+            eng.receiving._probe_inbound_blackhole(iphone_ip, 16)
+        fake_sock.settimeout.assert_called_once_with(engine.INBOUND_BH_PROBE_TIMEOUT_S)
+        eng.receiving.sync_local_address.assert_called_once()
+        ann.schedule_reannounce.assert_called_once_with(
+            0.45, unicast_target=(iphone_ip, mdns.PORT, 0, 16))
+        self.assertNotIn(iphone_ip, eng.receiving._bh_probing)
+
+        # Stale probe from before Receiving.stop() cannot touch a restarted Announcer.
+        old_stop_ev = eng.receiving._inbound_stop
+        old_ann = ann
+        eng.receiving.stop()
+        new_ann = mock.Mock()
+        eng.receiving.announcer = new_ann
+        eng.receiving._inbound_stop = threading.Event()
+        eng.receiving.sync_local_address.reset_mock()
+        fake_sock2 = mock.Mock()
+        fake_sock2.connect.side_effect = err_10053
+        eng.receiving._bh_probing.add(iphone_ip)
+        with mock.patch.object(engine.socket, 'socket', return_value=fake_sock2):
+            eng.receiving._probe_inbound_blackhole(iphone_ip, 16, old_stop_ev, old_ann)
+        eng.receiving.sync_local_address.assert_not_called()
+        new_ann.schedule_reannounce.assert_not_called()
+
+        # Overlapping schedule_reannounce(..., unicast_target=peer) + update_address()
+        # preserves pending unicast target, and stop() blocks all post-goodbye sends.
+        ann_sock = mock.Mock()
+        svc = mdns.Service('_airdrop._tcp.local', 'aabbccddeeff', 'aabbccddeeff.local',
+                           'fe80::1111:11ff:fe11:1111', 8771, 'flags=1019')
+        with mock.patch.object(mdns, 'open_socket', return_value=ann_sock):
+            real_ann = mdns.Announcer(svc, 16)
+        real_ann.schedule_reannounce(10.0, unicast_target=(iphone_ip, mdns.PORT, 0, 16))
+        real_ann.update_address('fe80::2222:22ff:fe22:2222')
+        self.assertIn((iphone_ip, mdns.PORT, 0, 16), real_ann._pending_unicast)
+        ann_sock.sendto.reset_mock()
+        real_ann.announce_now()
+        targets = [c.args[1] for c in ann_sock.sendto.call_args_list]
+        self.assertEqual(targets, [(iphone_ip, mdns.PORT, 0, 16), (mdns.GROUP, mdns.PORT, 0, 16)])
+        self.assertEqual(real_ann._pending_unicast, set())
+        real_ann.stop()
+        self.assertTrue(real_ann._closed)
+        ann_sock.close.assert_called_once()
+        sends_after_stop = ann_sock.sendto.call_count
+        real_ann.announce_now(unicast_target=(iphone_ip, mdns.PORT, 0, 16))
+        real_ann.update_address('fe80::3333:33ff:fe33:3333')
+        real_ann._send(svc.response())
+        self.assertEqual(ann_sock.sendto.call_count, sends_after_stop)
+
+
 if __name__ == '__main__':
     unittest.main()

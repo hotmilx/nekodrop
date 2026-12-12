@@ -12,8 +12,11 @@ namespace NekoDrop.Service;
 /// <param name="MinBarBytes">the smallest register BAR the register proxy must map (driver/regproxy MIN_BAR_LEN)</param>
 /// <param name="StationOn24GHz">the radio's station joins 2.4 GHz networks too; without it a dual-band
 /// network is joined at its 5 GHz access point</param>
+/// <param name="SupportsHotMacRotation">the radio accepts runtime RADIO_LINK_SET_ADDRESS without
+/// restarting its firmware listener (false on late_listener BE200/BE201 so concurrent Wi-Fi is never dropped)</param>
 public sealed record AdapterCapabilities(bool SupportsConcurrentWifi, bool SupportsFastSend, bool SupportsAggregate,
-                                         uint MinBarBytes, bool StationOn24GHz = true)
+                                         uint MinBarBytes, bool StationOn24GHz = true,
+                                         bool SupportsHotMacRotation = true)
 {
     /// <summary>
     /// The Intel cards nekodrop runs today. Also what the service assumes before
@@ -84,20 +87,25 @@ public static class CardCatalog
     static readonly string[] IntelProviders = ["Intel", "Killer", "Rivet Networks"];
     // Intel BE200 (Bz/Gl, Wi-Fi 7, FM radio): concurrent Wi-Fi via late_listener
     // (matching BE201) + fast-send window (--tx-window 64); no A-MPDU TX.
-    static readonly AdapterCapabilities Be200Caps = new(true, true, false, 0x2000);
+    static readonly AdapterCapabilities Be200Caps = new(true, true, false, 0x2000, SupportsHotMacRotation: false);
     // BE201 (FM radio, integrated CNVi): iwxradio creates the AWDL listener only after the
     // station associates, which is what lets the firmware run both (docs/BE200.md).
-    static readonly AdapterCapabilities Be201Caps = new(true, false, false, 0x2000);
+    static readonly AdapterCapabilities Be201Caps = new(true, false, false, 0x2000, SupportsHotMacRotation: false);
 
     /* The card completes no frame that waits for an acknowledgement on 2.4 GHz
-     * (mtradio's --test-kinds), and a station's every frame does: 5 GHz only. */
-    static readonly AdapterCapabilities MediaTekCaps = new(true, false, false, 0x10000, StationOn24GHz: false);
-    static readonly AdapterCapabilities Mt7925Caps = new(true, false, false, 0x200000, StationOn24GHz: false);
+     * (mtradio's --test-kinds), and a station's every frame does: 5 GHz only.
+     * mtradio's adopt_identity() does not yet drain/reset peer BA/WCID state
+     * across runtime MAC changes, so hot rotation stays disabled (-R) here. */
+    static readonly AdapterCapabilities MediaTekCaps = new(true, false, false, 0x10000, StationOn24GHz: false, SupportsHotMacRotation: false);
+    static readonly AdapterCapabilities Mt7925Caps = new(true, false, false, 0x200000, StationOn24GHz: false, SupportsHotMacRotation: false);
     /* MT7927: the MT7925 radio with the MT7927's rings and bands; no station yet, so on demand. */
-    static readonly AdapterCapabilities Mt7927Caps = new(false, false, false, 0x200000, StationOn24GHz: false);
+    static readonly AdapterCapabilities Mt7927Caps = new(false, false, false, 0x200000, StationOn24GHz: false, SupportsHotMacRotation: false);
     static readonly AdapterCapabilities Rtw89Caps = new(false, false, false, 0x100000);
+    /* winawdl_radio (RTL8852 PCIe / RTL8832CU USB) does not reset outgoing BA /
+     * reorder state on a second RADIO_LINK_SET_ADDRESS, so keep hot rotation off (-R). */
+    static readonly AdapterCapabilities Rtl8852Caps = new(false, false, false, 0x10000, SupportsHotMacRotation: false);
     /* RTL8832CU (USB): monitor and inject only, and WinUSB maps no register BAR. */
-    static readonly AdapterCapabilities RtlUsbCaps = new(false, false, false, 0);
+    static readonly AdapterCapabilities RtlUsbCaps = new(false, false, false, 0, SupportsHotMacRotation: false);
     static readonly string[] MediaTekProviders = ["MediaTek"];
     /* Same Connac2 / mt7921 family as MT7902: 2.4 GHz ACKed TX is unverified on
      * MT7922, so Concurrent Wi-Fi stays 5 GHz only. MT7921 (7961 / RZ608) runs
@@ -146,13 +154,13 @@ public static class CardCatalog
         // monitor and inject only (no station, so Concurrent runs OnDemand), and
         // its registers sit in a 1 MiB BAR (>= 64 KiB).
         new AdapterProfile("10EC", "C852", "Realtek", "RTL8852CE", ChipKind.Rtl8852,
-            new AdapterCapabilities(false, false, false, 0x10000),
+            Rtl8852Caps,
             ProxyInf, ProxyService, ProxyProvider, ["Realtek"], Active: true),
         new AdapterProfile("10EC", "B852", "Realtek", "RTL8852BE", ChipKind.Rtl8852,
-            new AdapterCapabilities(false, false, false, 0x10000),
+            Rtl8852Caps,
             ProxyInf, ProxyService, ProxyProvider, ["Realtek"], Active: true),
         new AdapterProfile("10EC", "B85B", "Realtek", "RTL8852BE", ChipKind.Rtl8852,
-            new AdapterCapabilities(false, false, false, 0x10000),
+            Rtl8852Caps,
             ProxyInf, ProxyService, ProxyProvider, ["Realtek"], Active: true),
         // Built-in Realtek RTL8922AE (rtw89radio/, nekodrop-radio-rtw89.exe):
         // AWDL monitor and inject only (on-demand), 1 MiB BAR0.
@@ -932,12 +940,23 @@ public static class CardCatalog
               "8086:A840 experimental options");
         Check(be201 is not null &&
               SupportedOptions(be201) ==
-                  (RadioOptions.FastUnlock | RadioOptions.CoexPlan | RadioOptions.DataPlaneAccel | RadioOptions.StationWifi6),
+                  (RadioOptions.FastUnlock | RadioOptions.CoexPlan | RadioOptions.DataPlaneAccel | RadioOptions.StationWifi6) &&
+              !be201.Capabilities.SupportsHotMacRotation,
               "8086:A840 supported options");
         Check(MatchActive(@"PCI\VEN_8086&DEV_43F0") is { } ax201 &&
               SupportedOptions(ax201) ==
-                  (RadioOptions.FastUnlock | RadioOptions.CoexPlan | RadioOptions.HighThroughput | RadioOptions.DataPlaneAccel | RadioOptions.StationWifi6),
+                  (RadioOptions.FastUnlock | RadioOptions.CoexPlan | RadioOptions.HighThroughput | RadioOptions.DataPlaneAccel | RadioOptions.StationWifi6) &&
+              ax201.Capabilities.SupportsHotMacRotation,
               "8086:43F0 supported options");
+        Check(Ax211Bz.Capabilities.SupportsHotMacRotation, "8086:A840 AX211 supports hot MAC rotation");
+        Check(MatchActive(@"PCI\VEN_14C3&DEV_0616") is { } rz616 && rz616.Capabilities.SupportsHotMacRotation,
+              "14C3:0616 supports hot MAC rotation");
+        Check(MatchActive(@"PCI\VEN_10EC&DEV_8922") is { } rtw89 && rtw89.Capabilities.SupportsHotMacRotation,
+              "10EC:8922 supports hot MAC rotation");
+        foreach (var optOut in new[] { @"PCI\VEN_10EC&DEV_C852", @"USB\VID_2357&PID_0150",
+                                       @"PCI\VEN_14C3&DEV_7902", @"PCI\VEN_14C3&DEV_7925", @"PCI\VEN_14C3&DEV_7927" })
+            Check(MatchActive(optOut) is { } pOpt && !pOpt.Capabilities.SupportsHotMacRotation,
+                  $"{optOut} must opt out of hot MAC rotation (-R)");
         Check(MatchActive(@"PCI\VEN_10EC&DEV_C852") is { } rtl852 &&
               SupportedOptions(rtl852) == RadioOptions.HighThroughput, "10EC:C852 supported options");
         // Every card with every experimental option on: the launch carries only what its backend says it acts on.
@@ -967,6 +986,7 @@ public static class CardCatalog
         {
             Check(be.Capabilities.SupportsConcurrentWifi && be.Capabilities.StationOn24GHz &&
                   be.Capabilities.SupportsFastSend && !be.Capabilities.SupportsAggregate &&
+                  !be.Capabilities.SupportsHotMacRotation &&
                   be.Capabilities.MinBarBytes == 0x2000,
                   "8086:272B capabilities");
             Check(EffectiveMode(NetMode.Concurrent, be.Capabilities) == NetMode.Concurrent, "8086:272B runs Concurrent");
@@ -987,6 +1007,7 @@ public static class CardCatalog
                   $"manual be200 profile {mbe.HardwareId} {mbe.Chip} {mbe.RadioFamily}");
             Check(mbe.Capabilities.SupportsConcurrentWifi && mbe.Capabilities.StationOn24GHz &&
                   mbe.Capabilities.SupportsFastSend && !mbe.Capabilities.SupportsAggregate &&
+                  !mbe.Capabilities.SupportsHotMacRotation &&
                   mbe.Capabilities.MinBarBytes == 0x2000,
                   "manual be200 capabilities");
             Check(EffectiveMode(NetMode.Concurrent, mbe.Capabilities) == NetMode.Concurrent, "be200 runs Concurrent");
