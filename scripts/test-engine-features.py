@@ -231,9 +231,17 @@ class MediaCapabilitiesTests(unittest.TestCase):
     def test_original_mode_advertises_heic_and_hevc(self):
         os.environ['NEKODROP_MEDIA_MODE'] = 'original'
         caps = json.loads(receiver._media_capabilities().decode())
-        self.assertEqual(caps['Version'], 1)
-        self.assertIn('hvc1', caps['Codecs'])
-        self.assertIn('public.heic', caps['ContainerFormats'])
+        self.assertEqual(caps['Version'], 3)
+        self.assertTrue(caps['SupportsAdjustmentBaseResources'])
+        hvc1 = caps['Codecs']['hvc1']['Profiles']
+        self.assertEqual(hvc1['VTSupportedProfiles'], [1, 2, 3, 4])
+        self.assertTrue(hvc1['VTIsHDRAllowedOnDevice'])
+        self.assertEqual(hvc1['VTDoViSupportedProfiles'], ['05', '08'])
+        self.assertIn('hvc1', caps['Codecs']['CodecSupport']['VTCodecSupportDict'])
+        subtypes = caps['ContainerFormats']['public.heif-standard']['HeifSubtypes']
+        for uti in ('public.heic', 'public.heif', 'public.heics', 'public.avci', 'public.avif'):
+            self.assertIn(uti, subtypes)
+        self.assertEqual(caps['Vendor']['com.apple']['LivePhotoFormatVersion'], '1')
 
 
 class BeaconCoordinationTests(unittest.TestCase):
@@ -970,6 +978,45 @@ class BackgroundProbeThrottlingTests(unittest.TestCase):
         with mock.patch.object(engine.time, 'monotonic', side_effect=lambda: now_box[0]):
             self.assertTrue(looking.repulse_beacon('refused'))
         self.assertEqual(peer.fail_count, 0)
+
+
+class AbandonedAskAndPrepGraceTests(unittest.TestCase):
+    def test_upload_due_120s_and_abandoned_ask_notifies_once(self):
+        self.assertEqual(engine.UPLOAD_DUE_SECONDS, 120)
+        events = mock.Mock()
+        settings = SimpleNamespace(ask=False, dest='.', preserve_timestamps=True)
+        inc = engine.Incoming(events, settings)
+
+        acc = inc.asked(
+            {'SenderComputerName': 'iPhone', 'Files': [{'FileName': 'clip.mov', 'FileSize': 4096}]},
+            'fe80::1', lambda: False,
+        )
+        self.assertIsNotNone(acc.due_timer)
+        events.say.reset_mock()
+
+        h = receiver.Handler.__new__(receiver.Handler)
+        h.server = SimpleNamespace(settings=settings, watcher=inc)
+        h.accepted = acc
+        with mock.patch.object(receiver.BaseHTTPRequestHandler, 'finish'):
+            h.finish()
+
+        lost = [c for c in events.say.call_args_list if c.args == ('lost',)]
+        self.assertEqual(len(lost), 1)
+        self.assertIn('connection lost', lost[0].kwargs.get('reason', ''))
+        self.assertEqual(lost[0].kwargs.get('address'), 'fe80::1')
+        # Subsequent _overdue or upload_started must be ignored (at-most-once)
+        inc._overdue(acc)
+        self.assertEqual(len([c for c in events.say.call_args_list if c.args == ('lost',)]), 1)
+        self.assertIsNone(inc.upload_started(acc, 'tid1', 4096))
+
+        # Link-only ask already stored must NOT fire ask_abandoned on close
+        events.say.reset_mock()
+        acc_link = engine.Accepted('r_link', 0)
+        acc_link.links_already_stored = True
+        h.accepted = acc_link
+        with mock.patch.object(receiver.BaseHTTPRequestHandler, 'finish'):
+            h.finish()
+        self.assertEqual([c for c in events.say.call_args_list if c.args == ('lost',)], [])
 
 
 if __name__ == '__main__':

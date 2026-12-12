@@ -1091,11 +1091,53 @@ if 'def _media_capabilities():' not in text:
             "MEDIA_CAPABILITIES = json.dumps({'Version': 1}).encode()",
             NL.join([
                 "MEDIA_CAPABILITIES = json.dumps({'Version': 1}).encode()",
+                '_VT_HEVC_LEVELS = {',
+                "    str(p): {'VTMaxPlaybackLevel': 186, 'VTIsHardwareAccelerated': True, 'VTMaxDecodeLevel': 186}",
+                '    for p in (1, 2, 3, 4)',
+                '}',
+                '# Real Apple PFMediaCapabilities v3 payload (verified against live iPhone Air iOS 26',
+                '# and Apple Silicon macOS /Discover responses). Version 1 keys are ignored by iOS and',
+                '# force full on-device HEIC->JPEG and HEVC->H.264 transcoding before /Ask.',
                 'MEDIA_CAPABILITIES_ORIGINAL = json.dumps({',
-                "    'Version': 1,",
-                "    'Codecs': {'hvc1': {'Profiles': {'HEVCMain': {}, 'HEVCMain10': {}}}},",
-                "    'ContainerFormats': {'public.heic': {}, 'public.heif': {}, 'public.avci': {}},",
-                '}).encode()',
+                "    'SupportsAdjustmentBaseResources': True,",
+                "    'Version': 3,",
+                "    'Codecs': {",
+                "        'hvc1': {",
+                "            'Profiles': {",
+                "                'VTIsHDRAllowedOnDevice': True,",
+                "                'VTSupportedProfiles': [1, 2, 3, 4],",
+                "                'VTDoViIsHardwareAccelerated': True,",
+                "                'VTDoViSupportedLevels': [f'{i:02d}' for i in range(1, 10)],",
+                "                'VTPerProfileSupport': _VT_HEVC_LEVELS,",
+                "                'VTDoViSupportedProfiles': ['05', '08'],",
+                '            },',
+                '        },',
+                "        'CodecSupport': {",
+                "            'VTIsHDRAllowedOnDevice': True,",
+                "            'VTCodecSupportDict': {",
+                "                'hvc1': {",
+                "                    'VTIsHDRAllowedOnDevice': True,",
+                "                    'VTPerProfileSupport': _VT_HEVC_LEVELS,",
+                "                    'VTSupportedProfiles': [1, 2, 3, 4],",
+                '                },',
+                "                'apcs': {'VTIsHardwareAccelerated': True},",
+                "                'apcn': {'VTIsHardwareAccelerated': True},",
+                "                'apch': {'VTIsHardwareAccelerated': True},",
+                "                'apco': {'VTIsHardwareAccelerated': True},",
+                "                'ap4x': {'VTIsHardwareAccelerated': True},",
+                "                'ap4h': {'VTIsHardwareAccelerated': True},",
+                '            },',
+                '        },',
+                '    },',
+                "    'ContainerFormats': {",
+                "        'public.heif-standard': {",
+                "            'HeifSubtypes': ['public.avci', 'public.avif', 'public.heic', 'public.heics', 'public.heif'],",
+                '        },',
+                '    },',
+                "    'Vendor': {",
+                "        'com.apple': {'LivePhotoFormatVersion': '1', 'AssetBundleFormatVersion': '1'},",
+                '    },',
+                "}, separators=(',', ':')).encode()",
                 '',
                 '',
                 'def _media_capabilities():',
@@ -3325,3 +3367,119 @@ _hook('engine.py', [
         ]),
     ),
 ], 'UNREACHABLE_BACKOFF_SECONDS = (2, 8, 20, 60)', 'pause background /Discover probes during receive + unreachable-peer exponential backoff')
+
+
+# Large-media /Upload preparation grace (120 s) + immediate abandoned-/Ask cleanup:
+# Multi-GB videos or iCloud-backed photos can take > 30 s to prepare on iOS after
+# /Ask 200 OK; if the sender closes or resets the socket before /Upload instead,
+# Handler.finish() notifies ask_abandoned() immediately so UI does not hang for 120 s.
+_hook('receiver.py', [
+    (
+        '    def log_message(self, fmt, *args):' + NL,
+        '    def finish(self):' + NL +
+        '        try:' + NL +
+        '            accepted = self.accepted' + NL +
+        '            self.accepted = None' + NL +
+        "            if accepted is not None and not getattr(accepted, 'links_already_stored', False):" + NL +
+        "                on_abandoned = getattr(self.server.watcher, 'ask_abandoned', None)" + NL +
+        '                if callable(on_abandoned):' + NL +
+        '                    try:' + NL +
+        '                        on_abandoned(accepted)' + NL +
+        '                    except Exception:' + NL +
+        '                        pass' + NL +
+        '        finally:' + NL +
+        '            super().finish()' + NL +
+        '' + NL +
+        '    def log_message(self, fmt, *args):' + NL,
+    ),
+], 'def finish(self):', 'notify watcher immediately when sender closes before /Upload')
+
+_hook('engine.py', [
+    (
+        'UPLOAD_DUE_SECONDS = 30' + NL,
+        'UPLOAD_DUE_SECONDS = 120' + NL,
+    ),
+    (
+        '        self.uploading = False' + NL +
+        '        self.said = 0.0' + NL,
+        '        self.uploading = False' + NL +
+        '        self.said = 0.0' + NL +
+        '        self.due_timer = None' + NL,
+    ),
+    (
+        NL.join([
+            '        if not links:',
+            '            due = threading.Timer(UPLOAD_DUE_SECONDS, self._overdue, [accepted])',
+            '            due.daemon = True',
+            '            due.start()',
+            '        return accepted',
+        ]),
+        NL.join([
+            '        if not links:',
+            '            due = threading.Timer(UPLOAD_DUE_SECONDS, self._overdue, [accepted])',
+            '            due.daemon = True',
+            '            accepted.due_timer = due',
+            '            due.start()',
+            '        return accepted',
+        ]),
+    ),
+    (
+        NL.join([
+            '    def _overdue(self, accepted):',
+            '        if not accepted.uploading:',
+            '            accepted.uploading = True',
+            "            self.events.say('lost', id=accepted.key, reason='nothing arrived',",
+            '                            peer=accepted.address, address=accepted.address)',
+        ]),
+        NL.join([
+            '    def _overdue(self, accepted):',
+            '        with self._lock:',
+            '            if accepted.uploading or accepted.cancelled:',
+            '                return',
+            '            accepted.uploading = True',
+            '            accepted.due_timer = None',
+            "        self.events.say('lost', id=accepted.key, reason='nothing arrived',",
+            '                        peer=accepted.address, address=accepted.address)',
+            '',
+            '    def ask_abandoned(self, accepted):',
+            '        """Sender closed or reset the /Ask connection before starting /Upload."""',
+            '        with self._lock:',
+            '            if accepted.uploading or accepted.cancelled:',
+            '                return',
+            '            accepted.uploading = True',
+            '            timer = accepted.due_timer',
+            '            accepted.due_timer = None',
+            '        if timer is not None:',
+            '            timer.cancel()',
+            "        self.events.say('lost', id=accepted.key, reason='connection lost before upload',",
+            '                        peer=accepted.address, address=accepted.address)',
+        ]),
+    ),
+    (
+        NL.join([
+            '        elif accepted.uploading:',
+            '            return None',
+            '        with self._lock:',
+            '            if accepted.cancelled:',
+            '                return None',
+            '            accepted.uploading = True',
+            '            if not self._active:',
+            '                self._receiving_since = time.monotonic()',
+            '            self._active[accepted.key] = accepted',
+        ]),
+        NL.join([
+            '        timer = None',
+            '        with self._lock:',
+            '            if accepted.uploading or accepted.cancelled:',
+            '                return None',
+            '            accepted.uploading = True',
+            '            timer = accepted.due_timer',
+            '            accepted.due_timer = None',
+            '            if not self._active:',
+            '                self._receiving_since = time.monotonic()',
+            '            self._active[accepted.key] = accepted',
+            '        if timer is not None:',
+            '            timer.cancel()',
+        ]),
+    ),
+], 'def ask_abandoned(self, accepted):', '120 s upload prep grace + immediate abandoned-ask cleanup')
