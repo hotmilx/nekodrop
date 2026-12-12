@@ -1315,3 +1315,165 @@ patch_once(
     '\t\t\t\t"[-s 1|2] [-l] [-j us] [-v] "\n',
     'main.c usage -a',
 )
+
+# 14. RX burst ACK fairness + Wintun host_if_write drop visibility:
+#     - ev_win.c: non-blocking poll remaining I/O watchers when pending_count > 0
+#       so outbound host_fd TCP ACKs are never starved behind continuous SHM RX
+#       re-feeds during multi-GB transfers.
+#     - win_internal.h / io_win.c / main.c: count and surface Wintun
+#       host_if_write drops when non-zero.
+patch_once(
+    ev_win_c,
+    'poll_ready_ios(loop);',
+    'void ev_run(struct ev_loop *loop, int flags) {\n'
+    '\t(void) flags;\n'
+    '\twhile (!loop->stop) {\n'
+    '\t\trun_pending(loop);\n'
+    '\t\trun_due_timers(loop);\n'
+    '\t\tif (loop->pending_count == 0)\n'
+    '\t\t\twait_for_work(loop);\n'
+    '\t}\n'
+    '}\n',
+    'static void poll_ready_ios(struct ev_loop *loop) {\n'
+    '\t/* When a busy watcher re-feeds itself (pending_count > 0), wait_for_work is\n'
+    '\t * skipped; non-blocking poll remaining I/O watchers (e.g. host_fd TCP ACKs)\n'
+    '\t * so outbound ACKs are never starved behind continuous RX bursts. */\n'
+    '\tfor (int i = 0; i < MAX_IOS; i++) {\n'
+    '\t\tev_io *io = loop->ios[i];\n'
+    '\t\tif (!io)\n'
+    '\t\t\tcontinue;\n'
+    '\t\tint queued = 0;\n'
+    '\t\tfor (int j = 0; j < loop->pending_count; j++) {\n'
+    '\t\t\tif (loop->pending[j].watcher == (ev_watcher *) io) {\n'
+    '\t\t\t\tqueued = 1;\n'
+    '\t\t\t\tbreak;\n'
+    '\t\t\t}\n'
+    '\t\t}\n'
+    '\t\tif (queued)\n'
+    '\t\t\tcontinue;\n'
+    '\t\tHANDLE h = handle_for_fd(loop, io->fd);\n'
+    '\t\tif (h && WaitForSingleObject(h, 0) == WAIT_OBJECT_0)\n'
+    '\t\t\tev_feed_event(loop, io, EV_READ);\n'
+    '\t}\n'
+    '}\n'
+    '\n'
+    'void ev_run(struct ev_loop *loop, int flags) {\n'
+    '\t(void) flags;\n'
+    '\twhile (!loop->stop) {\n'
+    '\t\trun_pending(loop);\n'
+    '\t\trun_due_timers(loop);\n'
+    '\t\tif (loop->pending_count == 0)\n'
+    '\t\t\twait_for_work(loop);\n'
+    '\t\telse\n'
+    '\t\t\tpoll_ready_ios(loop);\n'
+    '\t}\n'
+    '}\n',
+    'ev_win.c poll remaining ready I/O handles when pending_count > 0',
+)
+patch_once(
+    win_internal_h,
+    'winawdl_host_drops',
+    'unsigned long long winawdl_unicast_rx(void);\n',
+    'unsigned long long winawdl_unicast_rx(void);\n'
+    '/* Packets dropped because the Wintun host ring was full. */\n'
+    'unsigned long long winawdl_host_drops(void);\n',
+    'win_internal.h host drop counter',
+)
+patch_once(
+    io_win_c,
+    'winawdl_host_drops(void)',
+    'unsigned long long winawdl_unicast_rx(void) {\n'
+    '\treturn unicast_rx;\n'
+    '}\n',
+    'unsigned long long winawdl_unicast_rx(void) {\n'
+    '\treturn unicast_rx;\n'
+    '}\n'
+    '\n'
+    'static unsigned long long host_drops;\n'
+    '\n'
+    'unsigned long long winawdl_host_drops(void) {\n'
+    '\treturn host_drops;\n'
+    '}\n'
+    '\n'
+    'static int write_to_host(const uint8_t *packet, int length) {\n'
+    '\tif (host_if_write(host, packet, length) < 0) {\n'
+    '\t\thost_drops++;\n'
+    '\t\treturn -ENOBUFS;\n'
+    '\t}\n'
+    '\treturn 0;\n'
+    '}\n',
+    'io_win.c add host_drops counter and write_to_host helper',
+)
+patch_once(
+    io_win_c,
+    'write_to_host(packet, length);',
+    'static void deliver_joined(void) {\n'
+    '\tstatic uint8_t packet[TCP_MERGE_MAX_PACKET];\n'
+    '\tint length = tcp_merge_take(&merge, packet);\n'
+    '\tif (length && host)\n'
+    '\t\thost_if_write(host, packet, length);\n'
+    '}\n',
+    'static void deliver_joined(void) {\n'
+    '\tstatic uint8_t packet[TCP_MERGE_MAX_PACKET];\n'
+    '\tint length = tcp_merge_take(&merge, packet);\n'
+    '\tif (length && host)\n'
+    '\t\twrite_to_host(packet, length);\n'
+    '}\n',
+    'io_win.c count host drops in deliver_joined',
+)
+patch_once(
+    io_win_c,
+    'write_to_host(announced, announced_len);',
+    '\t\tint announced_len = service_bridge_packet(frame, length, announced);\n'
+    '\t\tif (announced_len && host)\n'
+    '\t\t\thost_if_write(host, announced, announced_len);\n',
+    '\t\tint announced_len = service_bridge_packet(frame, length, announced);\n'
+    '\t\tif (announced_len && host)\n'
+    '\t\t\twrite_to_host(announced, announced_len);\n',
+    'io_win.c count host drops in pcap_dispatch service_bridge',
+)
+patch_once(
+    io_win_c,
+    'return write_to_host(packet, packet_len);',
+    '\t\t\tif (!tcp_merge_offer(&merge, packet, packet_len))\n'
+    '\t\t\t\treturn host_if_write(host, packet, packet_len) < 0 ? -ENOBUFS : 0;\n'
+    '\t\t}\n'
+    '\t\tif (continued)\n'
+    '\t\t\tjoining.joined++;\n'
+    '\t\telse\n'
+    '\t\t\tjoining.since_us = now_us();\n'
+    '\t\tif (merge.closed)\n'
+    '\t\t\tdeliver_joined();\n'
+    '\t\treturn 0;\n'
+    '\t}\n'
+    '\treturn host_if_write(host, packet, packet_len) < 0 ? -ENOBUFS : 0;\n',
+    '\t\t\tif (!tcp_merge_offer(&merge, packet, packet_len))\n'
+    '\t\t\t\treturn write_to_host(packet, packet_len);\n'
+    '\t\t}\n'
+    '\t\tif (continued)\n'
+    '\t\t\tjoining.joined++;\n'
+    '\t\telse\n'
+    '\t\t\tjoining.since_us = now_us();\n'
+    '\t\tif (merge.closed)\n'
+    '\t\t\tdeliver_joined();\n'
+    '\t\treturn 0;\n'
+    '\t}\n'
+    '\treturn write_to_host(packet, packet_len);\n',
+    'io_win.c count host drops in host_send',
+)
+patch_once(
+    main_c,
+    'winawdl_host_drops()',
+    '\tlog_info("peers %d | rx action %llu, data %llu%s | tx action %llu, data %llu | "\n'
+    '\t\t "unicast rx %llu | sync tree %s",\n'
+    '\t\t awdl_peers_length(state->awdl_state.peers.peers), stats->rx_action, stats->rx_data,\n'
+    '\t\t joined, stats->tx_action, stats->tx_data, winawdl_unicast_rx(), tree);\n',
+    '\tchar host_drop[48] = "";\n'
+    '\tif (winawdl_host_drops())\n'
+    '\t\tsnprintf(host_drop, sizeof(host_drop), " | host drop %llu", winawdl_host_drops());\n'
+    '\tlog_info("peers %d | rx action %llu, data %llu%s | tx action %llu, data %llu | "\n'
+    '\t\t "unicast rx %llu%s | sync tree %s",\n'
+    '\t\t awdl_peers_length(state->awdl_state.peers.peers), stats->rx_action, stats->rx_data,\n'
+    '\t\t joined, stats->tx_action, stats->tx_data, winawdl_unicast_rx(), host_drop, tree);\n',
+    'main.c print Wintun host drops when non-zero',
+)

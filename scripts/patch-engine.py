@@ -3217,3 +3217,111 @@ _hook('engine.py', [
         '                               self.scope, urls=urls or None, file_icon=file_icon)' + NL,
     ),
 ], 'decoded_icon = base64.b64decode', 'engine send command optional base64 FileIcon')
+
+# Pause background /Discover probes for unnamed peers while an inbound /Upload
+# is actively streaming, and apply exponential backoff (2 -> 8 -> 20 -> 60 s)
+# to repeatedly unreachable peers so distant neighbors (-85 dBm) do not flood the
+# AWDL channel with 15-retry 6 Mbps TX storms while active transfers run.
+_hook('engine.py', [
+    (
+        'UNWILLING_PAUSE_SECONDS = 10' + NL,
+        'UNWILLING_PAUSE_SECONDS = 10' + NL +
+        'UNREACHABLE_BACKOFF_SECONDS = (2, 8, 20, 60)' + NL,
+    ),
+    (
+        NL.join([
+            'class Peer:',
+            '    def __init__(self, address, port):',
+            '        self.address = address',
+            '        self.port = port',
+            '        self.name = None',
+            '        self.model = None',
+            '        self.probing = False',
+            '        self.next_probe = 0.0',
+            '        self.shy = False  # answers only devices it knows',
+        ]),
+        NL.join([
+            'class Peer:',
+            '    def __init__(self, address, port):',
+            '        self.address = address',
+            '        self.port = port',
+            '        self.name = None',
+            '        self.model = None',
+            '        self.probing = False',
+            '        self.next_probe = 0.0',
+            '        self.fail_count = 0',
+            '        self.shy = False  # answers only devices it knows',
+        ]),
+    ),
+    (
+        NL.join([
+            '        if beacon.repulse():',
+            "            logging.info('Bluetooth beacon re-pulsed (%s)', reason)",
+            '            return True',
+        ]),
+        NL.join([
+            '        if beacon.repulse():',
+            '            with self._lock:',
+            '                for p in self._peers.values():',
+            '                    if not p.name:',
+            '                        p.fail_count = 0',
+            "            logging.info('Bluetooth beacon re-pulsed (%s)', reason)",
+            '            return True',
+        ]),
+    ),
+    (
+        NL.join([
+            '    def _reconcile(self, located, scope, stop):',
+            '        now = time.monotonic()',
+            '        gone, probes = [], []',
+        ]),
+        NL.join([
+            '    def _reconcile(self, located, scope, stop):',
+            '        now = time.monotonic()',
+            '        receiving = self.receiving_for() is not None',
+            '        gone, probes = [], []',
+        ]),
+    ),
+    (
+        NL.join([
+            '            for key, (address, port) in located.items():',
+            '                peer = self._peers.setdefault(key, Peer(address, port))',
+            '                peer.address, peer.port = address, port',
+            '                if not peer.name and not peer.probing and now >= peer.next_probe:',
+        ]),
+        NL.join([
+            '            for key, (address, port) in located.items():',
+            '                peer = self._peers.setdefault(key, Peer(address, port))',
+            '                endpoint_changed = (peer.address != address or peer.port != port)',
+            '                peer.address, peer.port = address, port',
+            '                if endpoint_changed and not peer.name:',
+            '                    peer.fail_count = 0',
+            '                    peer.next_probe = 0.0',
+            '                if not receiving and not peer.name and not peer.probing and now >= peer.next_probe:',
+        ]),
+    ),
+    (
+        NL.join([
+            '            peer.shy = found is None',
+            '            pause = (UNWILLING_PAUSE_SECONDS if peer.shy else',
+            '                     (REPULSE_PROBE_WAIT_S if pulsed else PROBE_PAUSE_SECONDS))',
+            '            peer.next_probe = time.monotonic() + pause',
+        ]),
+        NL.join([
+            '            peer.shy = found is None',
+            '            if found:',
+            '                peer.fail_count = 0',
+            '                peer.next_probe = time.monotonic() + PROBE_PAUSE_SECONDS',
+            '            elif peer.shy:',
+            '                peer.fail_count = 0',
+            '                peer.next_probe = time.monotonic() + UNWILLING_PAUSE_SECONDS',
+            '            elif pulsed:',
+            '                peer.fail_count = 0',
+            '                peer.next_probe = time.monotonic() + REPULSE_PROBE_WAIT_S',
+            '            else:',
+            "                peer.fail_count = getattr(peer, 'fail_count', 0) + 1",
+            '                b_idx = min(peer.fail_count - 1, len(UNREACHABLE_BACKOFF_SECONDS) - 1)',
+            '                peer.next_probe = time.monotonic() + UNREACHABLE_BACKOFF_SECONDS[b_idx]',
+        ]),
+    ),
+], 'UNREACHABLE_BACKOFF_SECONDS = (2, 8, 20, 60)', 'pause background /Discover probes during receive + unreachable-peer exponential backoff')

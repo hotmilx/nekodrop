@@ -904,5 +904,73 @@ class OutboundFileIconTests(unittest.TestCase):
         self.assertEqual(seen_kwargs, [{'file_icon': jp2}, {}])
 
 
+class BackgroundProbeThrottlingTests(unittest.TestCase):
+    def test_pauses_background_probes_during_active_receive_and_resumes_after(self):
+        events = mock.Mock()
+        looking = engine.Looking(events, mock.Mock(), None)
+        receiving_state = [1.5]
+        looking.receiving_for = lambda: receiving_state[0]
+        stop = threading.Event()
+        located = {'distant_peer': ('fe80::408a:bcff:fe79:a94d', 8770)}
+
+        started = []
+        with mock.patch.object(engine.threading, 'Thread',
+                               side_effect=lambda *a, **kw: mock.Mock(start=lambda: started.append(kw.get('args')))):
+            looking._reconcile(located, 16, stop)
+            self.assertEqual(started, [])
+            self.assertIn('distant_peer', looking._peers)
+            self.assertFalse(looking._peers['distant_peer'].probing)
+
+            receiving_state[0] = None
+            looking._reconcile(located, 16, stop)
+            self.assertEqual(len(started), 1)
+            self.assertTrue(looking._peers['distant_peer'].probing)
+
+    def test_unreachable_peer_exponential_backoff_and_resets(self):
+        events = mock.Mock()
+        looking = engine.Looking(events, mock.Mock(), None)
+        stop = threading.Event()
+        peer = engine.Peer('fe80::408a:bcff:fe79:a94d', 8770)
+        looking._peers['distant'] = peer
+        now_box = [100.0]
+
+        def run_fail_probe():
+            peer.probing = True
+            with mock.patch.object(engine.sender, 'receiver_identity',
+                                   side_effect=engine.sender.Unreachable('tcp:8770 timed out')), \
+                    mock.patch.object(engine.time, 'monotonic', side_effect=lambda: now_box[0]):
+                looking._probe('distant', peer, 16, stop)
+            return peer.next_probe - now_box[0]
+
+        self.assertEqual(run_fail_probe(), 2.0)
+        self.assertEqual(run_fail_probe(), 8.0)
+        self.assertEqual(run_fail_probe(), 20.0)
+        self.assertEqual(run_fail_probe(), 60.0)
+        self.assertEqual(run_fail_probe(), 60.0)
+
+        # Peer port change in _reconcile resets fail_count and probes immediately.
+        started = []
+        with mock.patch.object(engine.time, 'monotonic', side_effect=lambda: now_box[0]), \
+                mock.patch.object(engine.threading, 'Thread',
+                                  side_effect=lambda *a, **kw: mock.Mock(start=lambda: started.append(kw.get('args')))):
+            looking._reconcile({'distant': (peer.address, 49152)}, 16, stop)
+        self.assertEqual(peer.port, 49152)
+        self.assertEqual(peer.fail_count, 0)
+        self.assertEqual(peer.next_probe, 0.0)
+        self.assertEqual(len(started), 1)
+
+        # BLE repulse also clears fail_count for unnamed peers.
+        self.assertEqual(run_fail_probe(), 2.0)
+        self.assertEqual(run_fail_probe(), 8.0)
+        self.assertEqual(peer.fail_count, 2)
+        beacon = mock.Mock(on=True)
+        beacon.repulse.return_value = True
+        looking._beacon = beacon
+        looking._last_repulse = 0.0
+        with mock.patch.object(engine.time, 'monotonic', side_effect=lambda: now_box[0]):
+            self.assertTrue(looking.repulse_beacon('refused'))
+        self.assertEqual(peer.fail_count, 0)
+
+
 if __name__ == '__main__':
     unittest.main()
