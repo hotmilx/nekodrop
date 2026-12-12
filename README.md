@@ -104,6 +104,7 @@ Intel AX211（`v2.4.1+`，AX210 家族 A-MPDU 聚合修复后）电脑 → iPhon
 | **Intel** | `iwxradio` | AX211（Meteor Lake CNVi，`8086:7E40`，Ma） | 同时连 Wi-Fi / 按需 | <img src="docs/badges/tier-silver.png" alt="Silver" height="24"><br><sub>单机已测，异信道降速</sub> |
 | **Intel** | `iwxradio` | BE201（Wi-Fi 7，CNVi，`8086:A840`） | 同时联网（实验性）/ 按需 | <img src="docs/badges/tier-silver.png" alt="Silver" height="24"><br><sub>并发大文件卡住、重连重启固件</sub> |
 | **Intel** | `iwxradio` | BE200（Wi-Fi 7，MLD，`8086:272B`） | 同时连 Wi-Fi（实验性）/ 按需 | <img src="docs/badges/tier-silver.png" alt="Silver" height="24"><br><sub>跨信道并发接收峰值 25.8 MB/s，Wi-Fi 不掉线；发送约 2.5 MB/s</sub> |
+| **Intel** | `iwxradio` | AX211 / BE211（Panther Lake，Sc CNVi，`8086:E440`，GF 射频） | 同时连 Wi-Fi / 按需 | <img src="docs/badges/tier-silver.png" alt="Silver" height="24"><br><sub>单机已测双向，暂无测速记录</sub> |
 | **MediaTek / AMD** | `mtradio` | MT7925 / AMD RZ717 | 5 GHz 同时连 Wi-Fi / 按需 | <img src="docs/badges/tier-diamond.png" alt="Diamond" height="24"> |
 | **MediaTek / AMD** | `mtradio` | MT7902 | 5 GHz 同时连 Wi-Fi / 按需 | <img src="docs/badges/tier-platinum.png" alt="Platinum" height="24"> |
 | **MediaTek / AMD** | `mtradio` | MT7927 / AMD RZ738（`14C3:7927` / `6639` / `0738`，Wi-Fi 7） | 按需 | <img src="docs/badges/tier-silver.png" alt="Silver" height="24"><br><sub>实验性，单卡实测</sub> |
@@ -113,7 +114,7 @@ Intel AX211（`v2.4.1+`，AX210 家族 A-MPDU 聚合修复后）电脑 → iPhon
 | **Realtek** | `rtw89radio` | [RTL8922AE（`10EC:8922`，Wi-Fi 7）](docs/RTL8922AE.md) | 仅按需接管 | <img src="docs/badges/tier-gold.png" alt="Gold" height="24"><br><sub>实测 22–33 MB/s</sub> |
 | **Realtek** | `devourer` | RTL8852BE（`10EC:B852` / `B85B`） | 按需接管 | <img src="docs/badges/tier-silver.png" alt="Silver" height="24"><br><sub>单机实测，双向 32–40 MB/s</sub> |
 | **Realtek** | `devourer` | RTL8832CU（USB，`2357:0150`，C8852C die） | 仅按需（WinUSB 接管，期间不上网） | <img src="docs/badges/tier-silver.png" alt="Silver" height="24"><br><sub>🧪 实验性，双向已实测</sub> |
-| 其他 | — | 高通 Qualcomm、博通 Broadcom、Intel BE211、老款 Intel 9260 / 9560（8–9 代平台）、其他 USB 网卡 | — | <img src="docs/badges/tier-unsupported.png" alt="Unsupported" height="24"> |
+| 其他 | — | 高通 Qualcomm、博通 Broadcom、Intel BE211（WH 射频）、老款 Intel 9260 / 9560（8–9 代平台）、其他 USB 网卡 | — | <img src="docs/badges/tier-unsupported.png" alt="Unsupported" height="24"> |
 
 > **USB 网卡（实验性）**：Realtek RTL8832CU（USB，`2357:0150`）经 WinUSB 绑定后由 `nekodrop-radio-rtl.exe --usb 2357:0150` 驱动，仅按需接管：绑定与接管需管理员权限，AirDrop 期间该卡不上网，传完交还 Realtek / TP-Link 原厂驱动。已与 iPhone 实测双向 AirDrop（PC→iPhone 约 2.5 MB/s、iPhone→PC 约 11 MB/s），等级暂以 Silver 占位；发送稳定且能正常交还 Wi-Fi 后定 Gold。其余 USB 网卡仍待适配。
 

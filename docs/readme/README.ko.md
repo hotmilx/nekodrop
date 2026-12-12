@@ -104,6 +104,7 @@ Intel AX211(`v2.4.1+`, AX210 계열 A-MPDU 수정 이후): PC → iPhone 커뮤�
 | **Intel** | `iwxradio` | AX211(Meteor Lake CNVi, `8086:7E40`, Ma) | 동시 Wi-Fi / 온디맨드 | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>단일 카드 테스트, ch 149 외 저속</sub> |
 | **Intel** | `iwxradio` | BE201(Wi-Fi 7, CNVi, `8086:A840`) | 동시(실험적) / 온디맨드 | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>동시 수신 정지, 재연결 시 FW 재시작</sub> |
 | **Intel** | `iwxradio` | BE200(Wi-Fi 7, MLD, `8086:272B`) | 동시 연결(실험적) / 온디맨드 | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>교차 채널 동시 연결 수신 최대 25.8 MB/s·Wi-Fi 유지, 송신 약 2.5 MB/s</sub> |
+| **Intel** | `iwxradio` | AX211 / BE211(Panther Lake, Sc CNVi, `8086:E440`, GF 라디오) | 동시 연결 / 온디맨드 | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>단일 기기 양방향 확인, 속도 기록 없음</sub> |
 | **MediaTek / AMD** | `mtradio` | MT7925 / AMD RZ717 | 5 GHz 동시 Wi-Fi / 온디맨드 | <img src="../badges/tier-diamond.png" alt="Diamond" height="24"> |
 | **MediaTek / AMD** | `mtradio` | MT7902 | 5 GHz 동시 Wi-Fi / 온디맨드 | <img src="../badges/tier-platinum.png" alt="Platinum" height="24"> |
 | **MediaTek / AMD** | `mtradio` | MT7927 / AMD RZ738(`14C3:7927` / `6639` / `0738`, Wi-Fi 7) | 온디맨드 | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>실험적, 카드 1개로 검증</sub> |
@@ -112,7 +113,7 @@ Intel AX211(`v2.4.1+`, AX210 계열 A-MPDU 수정 이후): PC → iPhone 커뮤�
 | **Realtek** | `devourer` | RTL8852CE | 온디맨드 | <img src="../badges/tier-gold.png" alt="Gold" height="24"> |
 | **Realtek** | `rtw89radio` | [RTL8922AE(`10EC:8922`, Wi-Fi 7)](../RTL8922AE.md) | 온디맨드 전용 | <img src="../badges/tier-gold.png" alt="Gold" height="24"><br><sub>실측 22–33 MB/s</sub> |
 | **Realtek** | `devourer` | RTL8852BE(`10EC:B852` / `B85B`) | 온디맨드 | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>PC 1대 실측, 양방향 32–40 MB/s</sub> |
-| 기타 | — | Qualcomm, Broadcom, Intel BE211, 구형 Intel 9260 / 9560(8–9세대), USB 어댑터 | — | <img src="../badges/tier-unsupported.png" alt="Unsupported" height="24"> |
+| 기타 | — | Qualcomm, Broadcom, Intel BE211(WH 라디오), 구형 Intel 9260 / 9560(8–9세대), USB 어댑터 | — | <img src="../badges/tier-unsupported.png" alt="Unsupported" height="24"> |
 
 > **승급 및 강등:** 실기기 진단 보고서와 기준 속도 측정 기록을 제출하면 티어가 승급되며(Bronze → Silver → Gold → Platinum → Diamond), 심각한 회귀가 장기간 방치되면 강등될 수 있습니다.
 > 목록에 없는 카드는 AWDL을 지원하지 않습니다. 전체 PCI ID, 펌웨어 및 포팅 가이드: **[카드 호환성](../COMPATIBILITY.md)** · **[카드 현황 및 포팅](../CARDS.md)**.
