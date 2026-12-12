@@ -104,6 +104,7 @@ Usa la tarjeta PCIe / CNVi integrada en tu portátil o PC — sin adaptador USB 
 | **Intel** | `iwxradio` | AX211 (Meteor Lake CNVi, `8086:7E40`, Ma) | Wi-Fi simultáneo / Bajo demanda | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>Prueba en una unidad, lento fuera de ch 149</sub> |
 | **Intel** | `iwxradio` | BE201 (Wi-Fi 7, CNVi, `8086:A840`) | Simultáneo (exp.) / Bajo demanda | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>RX simultáneo se bloquea, reinicio de FW</sub> |
 | **Intel** | `iwxradio` | BE200 (Wi-Fi 7, MLD, `8086:272B`) | Simultáneo (experimental) / Bajo demanda | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>Recepción simultánea entre canales de hasta 25,8 MB/s sin cortar el Wi-Fi; envío ~2,5 MB/s</sub> |
+| **Intel** | `iwxradio` | AX211 / BE211 (Panther Lake, Sc CNVi, `8086:E440`, radio GF) | Simultáneo / Bajo demanda | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>Ambos sentidos en un equipo; sin medición de velocidad aún</sub> |
 | **MediaTek / AMD** | `mtradio` | MT7925 / AMD RZ717 | Wi-Fi simultáneo 5 GHz / Bajo demanda | <img src="../badges/tier-diamond.png" alt="Diamond" height="24"> |
 | **MediaTek / AMD** | `mtradio` | MT7902 | Wi-Fi simultáneo 5 GHz / Bajo demanda | <img src="../badges/tier-platinum.png" alt="Platinum" height="24"> |
 | **MediaTek / AMD** | `mtradio` | MT7927 / AMD RZ738 (`14C3:7927` / `6639` / `0738`, Wi-Fi 7) | Bajo demanda | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>Experimental, probado en una tarjeta</sub> |
@@ -112,7 +113,7 @@ Usa la tarjeta PCIe / CNVi integrada en tu portátil o PC — sin adaptador USB 
 | **Realtek** | `devourer` | RTL8852CE | Bajo demanda | <img src="../badges/tier-gold.png" alt="Gold" height="24"> |
 | **Realtek** | `rtw89radio` | [RTL8922AE (`10EC:8922`, Wi-Fi 7)](../RTL8922AE.md) | Solo bajo demanda | <img src="../badges/tier-gold.png" alt="Gold" height="24"><br><sub>Medido 22–33 MB/s</sub> |
 | **Realtek** | `devourer` | RTL8852BE (`10EC:B852` / `B85B`) | Bajo demanda | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>Probado en un PC, 32–40 MB/s en ambos sentidos</sub> |
-| Otras | — | Qualcomm, Broadcom, Intel BE211, Intel 9260 / 9560 antiguos (8.ª–9.ª gen.), USB | — | <img src="../badges/tier-unsupported.png" alt="Unsupported" height="24"> |
+| Otras | — | Qualcomm, Broadcom, Intel BE211 (radio WH), Intel 9260 / 9560 antiguos (8.ª–9.ª gen.), USB | — | <img src="../badges/tier-unsupported.png" alt="Unsupported" height="24"> |
 
 > **Ascenso y descenso:** Cualquier tarjeta sube de nivel (Bronze → Silver → Gold → Platinum → Diamond) al verificarse con informes de diagnóstico y pruebas de velocidad reales; las regresiones graves sin mantenimiento pueden bajarla de nivel.
 > Las tarjetas no listadas no admiten AWDL. Lista completa de PCI IDs y guía de portado: **[Compatibilidad](../COMPATIBILITY.md)** · **[Estado y portado](../CARDS.md)**.

@@ -104,6 +104,7 @@ Intel AX211 (`v2.4.1+`, после исправления A-MPDU семейст�
 | **Intel** | `iwxradio` | AX211 (Meteor Lake CNVi, `8086:7E40`, Ma) | Одновременный Wi-Fi / По запросу | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>Тест 1 карты, медленно вне ch 149</sub> |
 | **Intel** | `iwxradio` | BE201 (Wi-Fi 7, CNVi, `8086:A840`) | Одновременный (эксп.) / По запросу | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>Зависания RX в concurrent, перезапуск FW</sub> |
 | **Intel** | `iwxradio` | BE200 (Wi-Fi 7, MLD, `8086:272B`) | Одновременный (экспериментально) / По запросу | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>Одновременный приём между каналами до 25,8 МБ/с без разрыва Wi-Fi; отправка ~2,5 МБ/с</sub> |
+| **Intel** | `iwxradio` | AX211 / BE211 (Panther Lake, Sc CNVi, `8086:E440`, радио GF) | Одновременный / По запросу | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>Обе стороны на одной машине; замеров скорости пока нет</sub> |
 | **MediaTek / AMD** | `mtradio` | MT7925 / AMD RZ717 | 5 ГГц одновременный Wi-Fi / По запросу | <img src="../badges/tier-diamond.png" alt="Diamond" height="24"> |
 | **MediaTek / AMD** | `mtradio` | MT7902 | 5 ГГц одновременный Wi-Fi / По запросу | <img src="../badges/tier-platinum.png" alt="Platinum" height="24"> |
 | **MediaTek / AMD** | `mtradio` | MT7927 / AMD RZ738 (`14C3:7927` / `6639` / `0738`, Wi-Fi 7) | По запросу | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>Экспериментально, проверено на одной карте</sub> |
@@ -112,7 +113,7 @@ Intel AX211 (`v2.4.1+`, после исправления A-MPDU семейст�
 | **Realtek** | `devourer` | RTL8852CE | По запросу | <img src="../badges/tier-gold.png" alt="Gold" height="24"> |
 | **Realtek** | `rtw89radio` | [RTL8922AE (`10EC:8922`, Wi-Fi 7)](../RTL8922AE.md) | Только по запросу | <img src="../badges/tier-gold.png" alt="Gold" height="24"><br><sub>Замерено 22–33 МБ/с</sub> |
 | **Realtek** | `devourer` | RTL8852BE (`10EC:B852` / `B85B`) | По запросу | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>Проверено на одном ПК, 32–40 МБ/с в обе стороны</sub> |
-| Другие | — | Qualcomm, Broadcom, Intel BE211, старые Intel 9260 / 9560 (8–9 пок.), USB-адаптеры | — | <img src="../badges/tier-unsupported.png" alt="Unsupported" height="24"> |
+| Другие | — | Qualcomm, Broadcom, Intel BE211 (радио WH), старые Intel 9260 / 9560 (8–9 пок.), USB-адаптеры | — | <img src="../badges/tier-unsupported.png" alt="Unsupported" height="24"> |
 
 > **Повышение и понижение:** Карта повышается в уровне (Bronze → Silver → Gold → Platinum → Diamond) после подтверждения диагностическим отчётом и замерами скорости; при серьёзных неисправленных регрессиях уровень может быть снижен.
 > Неуказанные карты не поддерживают AWDL. Полный список PCI ID, прошивок и руководство по портированию: **[Совместимость карт](../COMPATIBILITY.md)** · **[Статус и портирование](../CARDS.md)**.
