@@ -200,8 +200,8 @@ public:
   uint64_t sta_ring_full() const { return _sta_ring_full; }
   unsigned sta_ring_queued() const { return _staq.queued; }
   bool sta_tx_has_room() const {
-    return _sta_queue_enabled && !_fw_error && !_sta_paused && _staq.count > 2 &&
-           _staq.queued < _staq.count - 2;
+    const unsigned cap = _staq.count > 2 ? (_staq.count - 2 < 48u ? _staq.count - 2 : 48u) : 0u;
+    return _sta_queue_enabled && !_fw_error && !_sta_paused && _staq.queued < cap;
   }
   unsigned sta_tx_failed() const { return _sta_tx_failed; }
   unsigned sta_tx_submitted() const { return _sta_tx_submitted; }
@@ -507,7 +507,7 @@ private:
        _sta_link_added = false, _sta_link_active = false,
        _sta_sta_added = false, _sta_queue_enabled = false, _sta_shared_binding = false,
        _sta_assoc = false, _sta_tlc = false, _sta_session_prot = false, _sta_mfp = false,
-       _sta_paused = false;
+       _sta_paused = false, _sta_skip_dtim_unsupported = false;
   unsigned _sta_pause_dropped = 0;
   unsigned _tlc_notif_logged = 0;
   uint64_t _sta_tx_media_us = 0, _sta_tx_retries = 0, _sta_tx_rts_fail = 0, _sta_ring_full = 0;

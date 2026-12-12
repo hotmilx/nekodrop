@@ -61,12 +61,15 @@ public:
       return Action::None;
     }
     if (now < _visit_until || (since && now - since < min_back_us)) return Action::None;
-    if (frames - since_window(now, kBusyWindowUS) >= kBusyFrames) {
+    if (frames - since_window(now, kBusyWindowUS) >= busy_frames) {
       why = Why::Busy;
       return toggle(now, true);
     }
     return Action::None;
   }
+  /* True while the station is back on the AP channel for a scheduled visit
+   * window between pauses (so AWDL unicast TX can hold instead of failing). */
+  bool visiting(uint64_t now) const { return !paused && now < _visit_until; }
   /* The pause ended without a Resume (the station failed or could not
    * pause after all). */
   void resumed(uint64_t now) {
@@ -84,6 +87,7 @@ public:
    * pause covers a whole AirDrop session (ask, accept, upload). */
   uint64_t idle_us = kIdleWindowUS, max_pause_us = kMaxPauseUS;
   uint64_t visit_us = kVisitUS, min_back_us = kMinBackUS;
+  uint64_t busy_frames = kBusyFrames;
   bool paused = false;
   uint64_t since = 0; /* last change */
   Why why = Why::None;

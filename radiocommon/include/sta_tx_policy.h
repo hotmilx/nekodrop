@@ -9,7 +9,7 @@
 
 namespace sta_tx {
 
-inline constexpr unsigned kHostQueueLimit = 256;
+inline constexpr unsigned kHostQueueLimit = 512;
 
 inline bool can_send(bool running, bool yielded, bool paused) {
   return running && !yielded && !paused;
