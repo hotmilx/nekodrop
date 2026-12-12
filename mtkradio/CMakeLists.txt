@@ -36,7 +36,8 @@ target_include_directories(mtk_patch_test PRIVATE src)
 target_compile_options(mtk_patch_test PRIVATE /UNDEBUG ${MTK_OPTS})
 
 add_executable(mtk_awdl_test tests/mtk_awdl_test.cpp)
-target_include_directories(mtk_awdl_test PRIVATE src ${IWX_SRC})
+target_include_directories(mtk_awdl_test PRIVATE src)
+target_link_libraries(mtk_awdl_test PRIVATE radiocommon)
 target_compile_definitions(mtk_awdl_test PRIVATE ${MTK_DEFS})
 target_compile_options(mtk_awdl_test PRIVATE /UNDEBUG ${MTK_OPTS})
 
