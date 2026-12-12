@@ -4,8 +4,8 @@
 #             nekodrop-radio-rtw89.exe (RTL8922AE) + Realtek firmware,
 #             nekodrop-radio-mt.exe (MT7902) + nekodrop-radio-mtk.exe (MT7922/MT7921) + MediaTek firmware
 #   awdl\     awdld.exe (winawdl's AWDL daemon, OWL) + wintun.dll
-#   airdrop\  winawdl's AirDrop engine (Python, MIT)
-#   python\   the Python embeddable distribution
+#   python\   the Python embeddable distribution (Quick Share, Huawei Share, plugins)
+#   nekodrop-airdrop.exe  the AirDrop engine (rust\crates\nekodrop-airdrop)
 #   driver\   the register-proxy UMDF driver package (signed on the target PC)
 #   nekodrop.exe (client), NekoDropService.exe (service), install/uninstall scripts
 # -Offline skips the downloads (Python embeddable, TAP-Windows) and uses what
@@ -57,18 +57,6 @@ Copy-Item "$mtkBuild\firmware\WIFI_MT7922_patch_mcu_1_1_hdr.bin", "$mtkBuild\fir
 & "$PSScriptRoot\build-awdl.ps1" -MinGW "$repo\third_party\winlibs\mingw64\bin" | Out-Null
 New-Item -ItemType Directory -Force "$stage\awdl" | Out-Null
 Copy-Item "$repo\third_party\winawdl\build\awdl\awdld.exe", "$repo\third_party\winawdl\deps\wintun\wintun.dll" "$stage\awdl\"
-
-'airdrop engine'
-New-Item -ItemType Directory -Force "$stage\airdrop" | Out-Null
-Copy-Item "$repo\third_party\winawdl\airdrop\*.py", "$repo\third_party\winawdl\airdrop\LICENSE" "$stage\airdrop\"
-# nekodrop's Apple ID identity for the engine (Contacts Only), hooked in by patch-engine.py.
-Copy-Item "$repo\installer\nekodrop_identity.py" "$stage\airdrop\"
-& python -I "$PSScriptRoot\patch-engine.py" "$stage\airdrop"
-if ($LASTEXITCODE -ne 0) { throw 'engine patch failed' }
-# sender.py looks for the Bluetooth beacon script in ..\scripts beside its own folder.
-New-Item -ItemType Directory -Force "$stage\scripts" | Out-Null
-# nekodrop's copy (#22): leaves the install folder and exits with the engine.
-Copy-Item "$repo\installer\airdrop-beacon.ps1" "$stage\scripts\"
 
 'apple id sign-in (Contacts Only)'
 # WirDrop's appleid.exe (64-bit) and appleid-anisette.exe (32-bit, it loads iCloud's
@@ -162,7 +150,7 @@ if ($conflicts.Count -gt 0) {
 Copy-Item "$pubSvc\*" $stage -Recurse -Force
 Copy-Item "$pubCli\*" $stage -Recurse -Force
 
-'rust backend (nekodrop-flclash-link, nekodrop-cli, nekodrop-service-rs)'
+'rust backend (nekodrop-airdrop, nekodrop-flclash-link, nekodrop-cli, nekodrop-service-rs)'
 $cargo = (Get-Command cargo -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source)
 if (-not $cargo -and (Test-Path "$env:USERPROFILE\.cargo\bin\cargo.exe")) { $cargo = "$env:USERPROFILE\.cargo\bin\cargo.exe" }
 if (-not $cargo) { throw 'cargo not found: Rust toolchain is required to build the Rust backend workspace' }
@@ -171,9 +159,13 @@ try {
   & $cargo build --release --locked --workspace
   if ($LASTEXITCODE -ne 0) { throw 'Rust backend workspace build failed' }
 } finally { Pop-Location }
+Copy-Item "$repo\rust\target\release\nekodrop-airdrop.exe" "$stage\nekodrop-airdrop.exe" -Force
 Copy-Item "$repo\rust\target\release\nekodrop-flclash-link.exe" "$stage\nekodrop-flclash-link.exe" -Force
 Copy-Item "$repo\rust\target\release\nekodrop-cli.exe" "$stage\nekodrop-cli.exe" -Force
 Copy-Item "$repo\rust\target\release\nekodrop-service.exe" "$stage\nekodrop-service-rs.exe" -Force
+# The AirDrop engine's identity (Windows CNG) and TLS handshake, offline.
+& "$stage\nekodrop-airdrop.exe" --selftest
+if ($LASTEXITCODE -ne 0) { throw 'Rust nekodrop-airdrop self-test failed' }
 & "$stage\nekodrop-flclash-link.exe" --selftest
 if ($LASTEXITCODE -ne 0) { throw 'Rust nekodrop-flclash-link self-test failed' }
 & "$stage\nekodrop-service-rs.exe" --selftest
@@ -200,7 +192,7 @@ Copy-Item "$repo\installer\install.ps1", "$repo\installer\uninstall.ps1", "$repo
           "$repo\installer\report.ps1", "$repo\installer\report.cmd" $stage
 # uninstall.ps1 and setup-tap.ps1 have no self-test: parse them (and the rest)
 # under Windows PowerShell 5.1 so a syntax error fails the build (#22).
-foreach ($script in 'install.ps1', 'uninstall.ps1', 'setup-tap.ps1', 'restore.ps1', 'report.ps1', 'scripts\airdrop-beacon.ps1') {
+foreach ($script in 'install.ps1', 'uninstall.ps1', 'setup-tap.ps1', 'restore.ps1', 'report.ps1') {
   & powershell.exe -NoProfile -Command "`$e = `$null; [void][Management.Automation.Language.Parser]::ParseFile('$stage\$script', [ref]`$null, [ref]`$e); if (`$e) { `$e | ForEach-Object { `$_.ToString() }; exit 1 }"
   if ($LASTEXITCODE -ne 0) { throw "$script does not parse" }
 }
@@ -224,16 +216,12 @@ if (-not $Offline) {
 }
 if (Test-Path $py) {
   Expand-Archive $py "$stage\python" -Force
-  # Drop unused embeddable extensions/files unreachable from AirDrop, Quick Share,
+  # Drop unused embeddable extensions/files unreachable from Quick Share,
   # Huawei Share and their bundled dependencies (~2.36 MB).
   foreach ($unused in 'sqlite3.dll', '_sqlite3.pyd', 'python.cat', 'pythonw.exe',
                       '_zoneinfo.pyd', '_msi.pyd', 'winsound.pyd') {
     Remove-Item (Join-Path "$stage\python" $unused) -Force -ErrorAction SilentlyContinue
   }
-  # The embeddable distribution's ._pth fixes sys.path: list the engine's folder
-  # there, since its modules import each other.
-  $pth = Get-ChildItem "$stage\python" -Filter 'python*._pth' | Select-Object -First 1
-  Add-Content $pth.FullName '..\airdrop'
   & "$PSScriptRoot\stage-quickshare.ps1" -Stage $stage -Downloads $downloads -Offline:$Offline
   & "$PSScriptRoot\stage-huawei.ps1" -Stage $stage -Downloads $downloads -Offline:$Offline
 } else { '  (no Python embeddable: the client falls back to a Python on PATH)' }

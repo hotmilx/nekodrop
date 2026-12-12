@@ -7,10 +7,10 @@ using System.Text.Json.Nodes;
 namespace NekoDrop;
 
 /// <summary>
-/// winawdl's AirDrop engine (airdrop\engine.py, MIT), run in the user's session
-/// with the bundled Python: it receives into the user's own folder and its
-/// Bluetooth beacon runs where WinRT Bluetooth is allowed. One JSON command a
-/// line in, one event a line out (see engine.py's docstring).
+/// The native AirDrop engine (nekodrop-airdrop.exe, rust\crates\nekodrop-airdrop),
+/// run in the user's session: it receives into the user's own folder and its
+/// Bluetooth beacon runs where WinRT Bluetooth is allowed. It keeps winawdl's
+/// engine.py protocol: one JSON command a line in, one event a line out.
 /// </summary>
 public sealed class Engine
 {
@@ -25,31 +25,20 @@ public sealed class Engine
 
     static string Root => AppContext.BaseDirectory;
 
-    static string? Python()
-    {
-        var bundled = Path.Combine(Root, "python", "python.exe");
-        if (File.Exists(bundled)) return bundled;
-        // A development checkout: the first Python 3.10+ on PATH.
-        foreach (var dir in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';'))
-        {
-            var p = Path.Combine(dir.Trim(), "python.exe");
-            if (File.Exists(p) && !p.Contains("WindowsApps", StringComparison.OrdinalIgnoreCase)) return p;
-        }
-        return null;
-    }
-
-    static string? Script()
+    static string? Binary()
     {
         foreach (var candidate in new[]
                  {
-                     Path.Combine(Root, "airdrop", "engine.py"),
-                     Path.GetFullPath(Path.Combine(Root, @"..\..\..\..\..\third_party\winawdl\airdrop\engine.py")),
+                     Path.Combine(Root, "nekodrop-airdrop.exe"),
+                     // A development checkout.
+                     Path.GetFullPath(Path.Combine(Root, @"..\..\..\..\..\rust\target\release\nekodrop-airdrop.exe")),
+                     Path.GetFullPath(Path.Combine(Root, @"..\..\..\..\..\rust\target\debug\nekodrop-airdrop.exe")),
                  })
             if (File.Exists(candidate)) return candidate;
         return null;
     }
 
-    // Capture the user's current choices on the dispatcher before starting Python on a worker.
+    // Capture the user's current choices on the dispatcher before starting the engine on a worker.
     sealed record Options(string DeviceName, string SaveFolder, bool Ask, string ServiceId,
                           string MediaFormat, bool AppleIdOn, string Receive, bool PreserveTimestamps);
 
@@ -80,10 +69,9 @@ public sealed class Engine
 
     static Process Launch(Options s)
     {
-        var python = Python() ?? throw new FileNotFoundException("Python not found");
-        var script = Script() ?? throw new FileNotFoundException("airdrop\\engine.py not found");
+        var binary = Binary() ?? throw new FileNotFoundException("nekodrop-airdrop.exe not found");
         Directory.CreateDirectory(s.SaveFolder);
-        var psi = new ProcessStartInfo(python)
+        var psi = new ProcessStartInfo(binary)
         {
             UseShellExecute = false,
             CreateNoWindow = true,
@@ -92,23 +80,19 @@ public sealed class Engine
             RedirectStandardError = true,
             StandardOutputEncoding = Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8,
-            WorkingDirectory = Path.GetDirectoryName(script)!,
+            // Commands carry names and paths: UTF-8 whatever the console code page is.
+            StandardInputEncoding = new UTF8Encoding(false),
+            WorkingDirectory = Path.GetDirectoryName(binary)!,
         };
-        psi.ArgumentList.Add("-u");
-        psi.ArgumentList.Add(script);
         psi.ArgumentList.Add("--name");
         psi.ArgumentList.Add(s.DeviceName);
         psi.ArgumentList.Add("--outdir");
         psi.ArgumentList.Add(s.SaveFolder);
         if (!s.Ask) psi.ArgumentList.Add("--take-all");
-        // The receiver's identity needs OpenSSL: the bundled one, else Git's.
-        var openssl = Path.Combine(Root, "openssl");
-        if (Directory.Exists(openssl)) psi.Environment["PATH"] = openssl + ";" + Environment.GetEnvironmentVariable("PATH");
-        psi.Environment["PYTHONIOENCODING"] = "utf-8";
         psi.Environment["NEKODROP_SERVICE_ID"] = s.ServiceId; /* one device on the iPhone across restarts */
         psi.Environment["NEKODROP_PRESERVE_TIMESTAMPS"] = s.PreserveTimestamps ? "1" : "0";
         if (s.MediaFormat == "original") psi.Environment["NEKODROP_MEDIA_MODE"] = "original";
-        // Contacts Only: the Apple ID identity for installer\nekodrop_identity.py.
+        // Contacts Only: the Apple ID identity (see installer\\nekodrop_identity.py).
         if (s.AppleIdOn && AppleIdentity.Present)
         {
             psi.Environment["NEKODROP_IDENTITY"] = AppleIdentity.Dir;
