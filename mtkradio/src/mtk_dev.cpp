@@ -823,11 +823,13 @@ bool MtkDevice::rx_ring_pop(Ring &r, std::vector<uint8_t> &out, bool commit) {
           }
         } else {
           r.rx_reasm.clear();
+          _rx_ring_drops++;
           if (!last_sec) r.rx_reasm_drop = true;
         }
       }
     } else {
       r.rx_reasm.clear();
+      _rx_ring_drops++;
       if (!last_sec) r.rx_reasm_drop = true;
     }
 
@@ -3109,9 +3111,11 @@ bool MtkDevice::parse_rx_packet(const uint8_t *buf, size_t len, RxFrame &out) {
   if (rxd1 & MT_RXD1_NORMAL_GROUP_2) ofs += 2 * 4;
 
   int8_t dbm = -127;
+  uint32_t rxv0 = 0;
   if (rxd1 & MT_RXD1_NORMAL_GROUP_3) {
     if (ofs + 8 > total_len) return false;
     const auto *rxv = reinterpret_cast<const uint32_t *>(buf + ofs);
+    rxv0 = rxv[0];
     uint32_t v1 = rxv[1];
     ofs += 2 * 4;
     if (rxd1 & MT_RXD1_NORMAL_GROUP_5) {
@@ -3172,6 +3176,7 @@ bool MtkDevice::parse_rx_packet(const uint8_t *buf, size_t len, RxFrame &out) {
     const uint8_t tid = static_cast<uint8_t>(frame_ptr[24] & 0x0fu);
     constexpr size_t kMaxReassembledAmsdu = 12288;
     if (amsdu_part == 3u) { /* FIRST */
+      if (_split_amsdu.active) _split_amsdu_overwrites++;
       if (hlen + sf_bytes > kMaxReassembledAmsdu) {
         _split_amsdu.active = false;
         return false;
@@ -3207,6 +3212,7 @@ bool MtkDevice::parse_rx_packet(const uint8_t *buf, size_t len, RxFrame &out) {
       out.len = _split_amsdu.buf.size();
       out.dbm = dbm;
       out.channel = rx_ch;
+      if (rxv0 != 0) _last_rxv0 = rxv0;
       return true;
     }
     return false; /* MID */
@@ -3216,6 +3222,7 @@ bool MtkDevice::parse_rx_packet(const uint8_t *buf, size_t len, RxFrame &out) {
   out.len = frame_len;
   out.dbm = dbm;
   out.channel = rx_ch;
+  if (out.len >= 26 && rxv0 != 0 && (out.data[0] & 0x8cu) == 0x88u) _last_rxv0 = rxv0;
   return out.len >= 16;
 }
 
@@ -3319,6 +3326,7 @@ size_t MtkDevice::poll(const RxHandler &on_rx) {
   reap_tx_tokens(now);
   if (_split_amsdu.active && now >= _split_amsdu.ts_ms && (now - _split_amsdu.ts_ms) > 100u) {
     _split_amsdu.active = false;
+    _split_amsdu_overwrites++;
   }
   return count;
 }

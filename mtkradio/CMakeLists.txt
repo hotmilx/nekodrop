@@ -34,5 +34,12 @@ target_link_libraries(ccmp_test PRIVATE radiocommon)
 add_executable(mtk_patch_test tests/mtk_patch_test.cpp)
 target_include_directories(mtk_patch_test PRIVATE src)
 target_compile_options(mtk_patch_test PRIVATE /UNDEBUG ${MTK_OPTS})
+
+add_executable(mtk_awdl_test tests/mtk_awdl_test.cpp)
+target_include_directories(mtk_awdl_test PRIVATE src ${IWX_SRC})
+target_compile_definitions(mtk_awdl_test PRIVATE ${MTK_DEFS})
+target_compile_options(mtk_awdl_test PRIVATE /UNDEBUG ${MTK_OPTS})
+
 enable_testing()
 add_test(NAME mtk_patch COMMAND mtk_patch_test)
+add_test(NAME mtk_awdl COMMAND mtk_awdl_test)

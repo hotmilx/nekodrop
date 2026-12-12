@@ -154,6 +154,9 @@ public:
   uint32_t hw_rev() const { return _hw_rev; }
   uint8_t channel() const { return _channel; }
   unsigned width_mhz() const { return _width_mhz; }
+  uint64_t reasm_ring_drops() const { return _rx_ring_drops; }
+  uint64_t reasm_split_overwrites() const { return _split_amsdu_overwrites; }
+  uint32_t last_rxv0() const { return _last_rxv0; }
 
   /* Low-level register helpers (exposed for diagnostics). */
   uint32_t rr(uint32_t addr);
@@ -318,6 +321,9 @@ private:
   size_t _tx_ba_in_flight = 0;
   size_t _tx_ba_next_slot = 0;
   SplitAmsdu _split_amsdu{};
+  uint64_t _rx_ring_drops = 0;
+  uint64_t _split_amsdu_overwrites = 0;
+  uint32_t _last_rxv0 = 0;
 };
 
 } // namespace mtk
