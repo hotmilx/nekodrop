@@ -1,23 +1,67 @@
 # Publishes a release when a v* tag is pushed: builds and signs the installer
 # through build.yml, then creates the GitHub release with the installer and the
 # tag's CHANGELOG.md section as its text. GitHub publishes each asset's SHA-256
-# digest, which the client's updater checks. Pushing the tag stays a person's step.
+# digest, which the client's updater checks.
+#
+# A push to main releases too, by itself: when the version in installer/nekodrop.iss
+# has no tag yet and CHANGELOG.md has its "## v<version> (...)" section, the release
+# is built from that commit and the tag is created with it. A failed build leaves
+# no tag, so the next push to main tries again.
+#
+# After publishing, only the newest 5 releases that are not Stable are kept; Stable
+# releases and every Git tag stay.
 name: release
 on:
   push:
     tags: ['v*']
+    branches: [main]
 permissions:
   contents: read
   actions: read
+# One release at a time, so a tag push and a push to main never publish the same version twice.
 concurrency:
-  group: release-${{ github.ref_name }}
+  group: release
   cancel-in-progress: false
 jobs:
+  decide:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.d.outputs.tag }}
+      go: ${{ steps.d.outputs.go }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: d
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            echo "tag=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+            if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$GITHUB_REF_NAME" >/dev/null 2>&1; then
+              echo "$GITHUB_REF_NAME is already released"; echo go=false >> "$GITHUB_OUTPUT"
+            else
+              echo go=true >> "$GITHUB_OUTPUT"
+            fi
+            exit 0
+          fi
+          ver=$(sed -n 's/^#define AppVersion "\(.*\)"/\1/p' installer/nekodrop.iss)
+          tag="v$ver"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if [ -z "$ver" ]; then echo "no AppVersion in installer/nekodrop.iss"; echo go=false >> "$GITHUB_OUTPUT"; exit 0; fi
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null 2>&1; then
+            echo "$tag is already tagged: nothing to release"; echo go=false >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if ! grep -q "^## $tag (" CHANGELOG.md; then
+            echo "CHANGELOG.md has no \"## $tag (...)\" section: not releasing"; echo go=false >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          echo "releasing $tag from $GITHUB_SHA"; echo go=true >> "$GITHUB_OUTPUT"
   build:
+    needs: decide
+    if: needs.decide.outputs.go == 'true'
     uses: ./.github/workflows/build.yml
     secrets: inherit
   publish:
-    needs: build
+    needs: [decide, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -31,7 +75,7 @@ jobs:
         id: notes
         shell: bash
         env:
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ needs.decide.outputs.tag }}
         run: |
           python3 - <<'PY'
           import os, pathlib, re, sys
@@ -51,7 +95,7 @@ jobs:
       - name: Check the installer matches the tag
         shell: bash
         env:
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ needs.decide.outputs.tag }}
         run: |
           ls -l dist
           test -f "dist/nekodrop-${TAG#v}-setup.exe" || { echo "dist has no nekodrop-${TAG#v}-setup.exe: is the version bumped?"; exit 1; }
@@ -60,12 +104,27 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ needs.decide.outputs.tag }}
           NAME: ${{ steps.notes.outputs.name }}
           PRERELEASE: ${{ steps.notes.outputs.prerelease }}
           SIGNED: ${{ needs.build.outputs.signed }}
         run: |
           if [ "$SIGNED" != "true" ]; then echo "::warning::publishing an unsigned installer (SIGNPATH_API_TOKEN not set)"; fi
-          flags=(--verify-tag --title "$NAME" --notes-file notes.md)
+          flags=(--title "$NAME" --notes-file notes.md)
+          # A pushed tag must exist; from main, the release creates the tag at this commit.
+          if [ "$GITHUB_REF_TYPE" = tag ]; then flags+=(--verify-tag); else flags+=(--target "$GITHUB_SHA"); fi
           if [ "$PRERELEASE" = "true" ]; then flags+=(--prerelease --latest=false); else flags+=(--latest); fi
           gh release create "$TAG" dist/nekodrop-*-setup.exe "${flags[@]}"
+      - name: Keep the newest 5 releases that are not Stable
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          # Releases only: their tags stay.
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '[.[] | select(.prerelease and (.draft | not))] | sort_by(.published_at) | reverse | .[5:] | .[].tag_name' |
+          while read -r old; do
+            echo "removing release $old (tag kept)"
+            gh release delete "$old" --yes
+          done
