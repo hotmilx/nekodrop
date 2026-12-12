@@ -48,8 +48,11 @@ const LINK_TRAILING_PUNCT: &[char] = &[
 ];
 
 const MEDIA_CAPABILITIES: &[u8] = br#"{"Version":1}"#;
+/// Apple PFMediaCapabilities v3, as a live iOS 26 iPhone and Apple Silicon Mac answer
+/// /Discover (#444). iOS ignores the old Version 1 keys and transcodes HEIC to JPEG
+/// and HEVC to H.264 before /Ask.
 const MEDIA_CAPABILITIES_ORIGINAL: &[u8] =
-    br#"{"Version":1,"Codecs":{"hvc1":{"Profiles":{"HEVCMain":{},"HEVCMain10":{}}}},"ContainerFormats":{"public.heic":{},"public.heif":{},"public.avci":{}}}"#;
+    br#"{"SupportsAdjustmentBaseResources":true,"Version":3,"Codecs":{"hvc1":{"Profiles":{"VTIsHDRAllowedOnDevice":true,"VTSupportedProfiles":[1,2,3,4],"VTDoViIsHardwareAccelerated":true,"VTDoViSupportedLevels":["01","02","03","04","05","06","07","08","09"],"VTPerProfileSupport":{"1":{"VTMaxPlaybackLevel":186,"VTIsHardwareAccelerated":true,"VTMaxDecodeLevel":186},"2":{"VTMaxPlaybackLevel":186,"VTIsHardwareAccelerated":true,"VTMaxDecodeLevel":186},"3":{"VTMaxPlaybackLevel":186,"VTIsHardwareAccelerated":true,"VTMaxDecodeLevel":186},"4":{"VTMaxPlaybackLevel":186,"VTIsHardwareAccelerated":true,"VTMaxDecodeLevel":186}},"VTDoViSupportedProfiles":["05","08"]}},"CodecSupport":{"VTIsHDRAllowedOnDevice":true,"VTCodecSupportDict":{"hvc1":{"VTIsHDRAllowedOnDevice":true,"VTPerProfileSupport":{"1":{"VTMaxPlaybackLevel":186,"VTIsHardwareAccelerated":true,"VTMaxDecodeLevel":186},"2":{"VTMaxPlaybackLevel":186,"VTIsHardwareAccelerated":true,"VTMaxDecodeLevel":186},"3":{"VTMaxPlaybackLevel":186,"VTIsHardwareAccelerated":true,"VTMaxDecodeLevel":186},"4":{"VTMaxPlaybackLevel":186,"VTIsHardwareAccelerated":true,"VTMaxDecodeLevel":186}},"VTSupportedProfiles":[1,2,3,4]},"apcs":{"VTIsHardwareAccelerated":true},"apcn":{"VTIsHardwareAccelerated":true},"apch":{"VTIsHardwareAccelerated":true},"apco":{"VTIsHardwareAccelerated":true},"ap4x":{"VTIsHardwareAccelerated":true},"ap4h":{"VTIsHardwareAccelerated":true}}}},"ContainerFormats":{"public.heif-standard":{"HeifSubtypes":["public.avci","public.avif","public.heic","public.heics","public.heif"]}},"Vendor":{"com.apple":{"LivePhotoFormatVersion":"1","AssetBundleFormatVersion":"1"}}}"#;
 
 static UPLOAD_SLOTS: OnceLock<Arc<Semaphore>> = OnceLock::new();
 
@@ -255,6 +258,8 @@ pub struct Receiving {
     stop_tx: Option<watch::Sender<bool>>,
     accept_task: Option<JoinHandle<()>>,
     announcer_task: Option<JoinHandle<()>>,
+    address_tx: Option<watch::Sender<Ipv6Addr>>,
+    index: u32,
     beacon: Option<Beacon>,
     said: Option<(bool, Option<String>)>,
 }
@@ -270,6 +275,8 @@ impl Receiving {
             stop_tx: None,
             accept_task: None,
             announcer_task: None,
+            address_tx: None,
+            index: 0,
             beacon: None,
             said: None,
         }
@@ -277,6 +284,23 @@ impl Receiving {
 
     pub fn active(&self) -> bool {
         self.stop_tx.is_some()
+    }
+
+    /// The link-local address rotated on the same interface (a hot MAC
+    /// rotation, #440). The listener is on [::] and connections in flight
+    /// stay up: only the announced AAAA changes. False when not receiving
+    /// here, and the caller restarts instead.
+    pub fn update_address(&mut self, index: u32, address: Ipv6Addr) -> bool {
+        if self.stop_tx.is_none() || index != self.index {
+            return false;
+        }
+        let Some(tx) = &self.address_tx else { return false };
+        if tx.send(address).is_err() {
+            return false;
+        }
+        let port = self.settings.lock().unwrap().port;
+        log::info!("receiving address rotated on ifIndex {index} -> {address} (port {port} kept)");
+        true
     }
 
     fn say(&mut self, on: bool, reason: Option<&str>, port: u16) {
@@ -306,6 +330,7 @@ impl Receiving {
             }
         };
         self.settings.lock().unwrap().port = port;
+        self.index = index;
         let (stop_tx, stop_rx) = watch::channel(false);
         self.stop_tx = Some(stop_tx);
 
@@ -359,7 +384,9 @@ impl Receiving {
                 &format!("flags={flags}"),
             );
             let rx = stop_rx;
-            self.announcer_task = Some(tokio::spawn(mdns::announce(svc, index, rx)));
+            let (address_tx, address_rx) = watch::channel(address);
+            self.address_tx = Some(address_tx);
+            self.announcer_task = Some(tokio::spawn(mdns::announce(svc, index, rx, address_rx)));
         }
 
         log::info!("receiving as {name} on port {port} into {}", dest.display());
@@ -379,6 +406,7 @@ impl Receiving {
         }
         if let Some(tx) = self.stop_tx.take() {
             let _ = tx.send(true);
+            self.address_tx = None;
             if let Some(t) = self.announcer_task.take() {
                 let _ = tokio::time::timeout(Duration::from_secs(2), t).await;
             }
@@ -490,6 +518,12 @@ async fn serve_tls(
                 let _ = reject(&mut conn, path, 400, "unsupported method").await;
                 break;
             }
+        }
+    }
+    // The sender closed or reset the connection after /Ask and before /Upload (#444).
+    if let Some(acc) = accepted.take() {
+        if !acc.links_stored.load(Ordering::Acquire) {
+            incoming.ask_abandoned(&acc);
         }
     }
 }
@@ -1052,5 +1086,24 @@ async fn stream_upload<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                 chunks += 1;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn original_media_capabilities_are_version_3() {
+        let v: serde_json::Value = serde_json::from_slice(MEDIA_CAPABILITIES_ORIGINAL).unwrap();
+        assert_eq!(v["Version"], 3);
+        assert!(v["Codecs"]["CodecSupport"]["VTCodecSupportDict"]["hvc1"].is_object());
+        assert!(v["ContainerFormats"]["public.heif-standard"]["HeifSubtypes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s == "public.heic"));
+        let plain: serde_json::Value = serde_json::from_slice(MEDIA_CAPABILITIES).unwrap();
+        assert_eq!(plain, serde_json::json!({"Version": 1}));
     }
 }

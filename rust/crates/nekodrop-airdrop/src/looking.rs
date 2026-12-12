@@ -23,12 +23,39 @@ pub const PROBE_PAUSE: Duration = Duration::from_secs(2);
 pub const UNWILLING_PAUSE: Duration = Duration::from_secs(10);
 pub const DISCOVER_WARMUP_RETRY: Duration = Duration::from_millis(150);
 pub const REPULSE_PROBE_WAIT: Duration = Duration::from_millis(3500);
+/// Pause after the 1st, 2nd, 3rd and later /Discover that found nobody (#446).
+pub const UNREACHABLE_BACKOFF: [Duration; 4] = [
+    Duration::from_secs(2),
+    Duration::from_secs(8),
+    Duration::from_secs(20),
+    Duration::from_secs(60),
+];
 pub const FOLLOW_DURATION: Duration = Duration::from_secs(15);
 pub const BEACON_REPULSE_COOLDOWN: Duration = Duration::from_secs(15);
 pub const POST_SEND_HOLD: Duration = Duration::from_secs(8);
 pub const BEACON_YIELD_AFTER: Duration = Duration::from_secs(3);
 pub const BEACON_RESUME_AFTER: Duration = Duration::from_secs(5);
 const PRE_ASK_RETRY_WINDOW: Duration = Duration::from_secs(12);
+/// A send that keeps meeting a rotating local address gives up after this.
+const ROTATION_SEND_DEADLINE: Duration = Duration::from_secs(35);
+/// Wait for the new address to settle before trying again (#440).
+pub const ROTATION_RETRY: Duration = Duration::from_millis(1800);
+
+/// Errors a connect gets when the local link-local address went away under it:
+/// WSAEADDRNOTAVAIL, WSAENETUNREACH, WSAECONNABORTED, WSAEHOSTUNREACH, and the
+/// POSIX ones for the same.
+pub fn is_rotation_error(detail: &str) -> bool {
+    const CODES: [&str; 7] = [
+        "os error 10049",
+        "os error 10051",
+        "os error 10053",
+        "os error 10065",
+        "os error 99)",
+        "os error 101)",
+        "os error 113)",
+    ];
+    CODES.iter().any(|c| detail.contains(c)) || detail.contains("not valid in its context")
+}
 
 #[derive(Clone)]
 struct Peer {
@@ -39,6 +66,7 @@ struct Peer {
     probing: bool,
     next_probe: Instant,
     shy: bool,
+    fail_count: u32,
 }
 
 struct Inner {
@@ -51,6 +79,9 @@ struct Inner {
     last_receiving: Instant,
     last_repulse: Option<Instant>,
     post_send_repulse_at: Option<Instant>,
+    /// This computer's address on the link, and a count of its rotations.
+    own: Option<Ipv6Addr>,
+    addr_gen: u64,
 }
 
 impl Inner {
@@ -65,6 +96,8 @@ impl Inner {
             last_receiving: Instant::now(),
             last_repulse: None,
             post_send_repulse_at: None,
+            own: None,
+            addr_gen: 0,
         }
     }
 }
@@ -143,6 +176,29 @@ impl Looking {
         }
     }
 
+    /// The local address rotated on the same interface (#440): the browser
+    /// filters the new one out, probes cut short by it start over, and the
+    /// unnamed peers are asked again at once.
+    pub fn local_address_changed(&self, address: Ipv6Addr) {
+        let mut g = self.inner.lock().unwrap();
+        if g.own == Some(address) {
+            return;
+        }
+        g.own = Some(address);
+        g.addr_gen += 1;
+        let now = Instant::now();
+        for p in g.peers.values_mut() {
+            if p.name.is_none() {
+                p.fail_count = 0;
+                p.next_probe = now;
+            }
+        }
+    }
+
+    pub fn addr_gen(&self) -> u64 {
+        self.inner.lock().unwrap().addr_gen
+    }
+
     pub fn release_hold(&self, key: &str) {
         self.inner.lock().unwrap().hold_until.remove(key);
     }
@@ -181,6 +237,7 @@ impl Looking {
             (b, lbl.to_string())
         };
         if beacon.repulse() {
+            forget_failures(&self.inner);
             log::info!("Bluetooth beacon re-pulsed ({label})");
             true
         } else {
@@ -316,6 +373,7 @@ fn repulse_pending(inner: &Arc<Mutex<Inner>>) {
         b
     };
     if beacon.repulse() {
+        forget_failures(inner);
         log::info!("Bluetooth beacon re-pulsed (post_send)");
     }
 }
@@ -332,7 +390,7 @@ async fn run_looking(
     if let Some(fixed_peers) = fixed {
         events.say("looking", serde_json::json!({"on": true, "beacon": false, "why": "test receivers"}));
         loop {
-            reconcile(&fixed_peers, scope, &stop_rx, &events, &tls, &inner);
+            reconcile(&fixed_peers, incoming.receiving_for().is_some(), scope, &stop_rx, &events, &tls, &inner);
             tokio::select! {
                 _ = tokio::time::sleep(QUERY_PERIOD) => {}
                 _ = stop_rx.changed() => break,
@@ -342,6 +400,7 @@ async fn run_looking(
     }
 
     let own = netif::link_local_address(scope);
+    inner.lock().unwrap().own = own;
     let mut browser = match Browser::new(SERVICE_TYPE, scope, own) {
         Ok(b) => b,
         Err(e) => {
@@ -361,6 +420,11 @@ async fn run_looking(
     );
 
     loop {
+        let own_now = inner.lock().unwrap().own;
+        if let Some(a) = own_now.filter(|a| Some(*a) != browser.own()) {
+            let old = browser.own();
+            browser.set_own(a, old);
+        }
         tokio::select! {
             _ = browser.poll() => {}
             _ = stop_rx.changed() => break,
@@ -380,7 +444,7 @@ async fn run_looking(
                 .map(|(a, p)| (a.to_string(), (a, p)))
                 .collect()
         };
-        reconcile(&located, scope, &stop_rx, &events, &tls, &inner);
+        reconcile(&located, incoming.receiving_for().is_some(), scope, &stop_rx, &events, &tls, &inner);
         yield_beacon(&inner, &incoming);
         repulse_pending(&inner);
     }
@@ -400,6 +464,7 @@ async fn run_looking(
 
 fn reconcile(
     located: &HashMap<String, (Ipv6Addr, u16)>,
+    receiving: bool,
     scope: u32,
     stop_rx: &watch::Receiver<bool>,
     events: &Arc<Events>,
@@ -444,10 +509,18 @@ fn reconcile(
                 probing: false,
                 next_probe: now,
                 shy: false,
+                fail_count: 0,
             });
+            let endpoint_changed = p.address != address || p.port != port;
             p.address = address;
             p.port = port;
-            if p.name.is_none() && !p.probing && now >= p.next_probe {
+            if endpoint_changed && p.name.is_none() {
+                p.fail_count = 0;
+                p.next_probe = now;
+            }
+            // No background /Discover while a transfer comes in: it shares the
+            // one AWDL channel with the upload (#446).
+            if !receiving && p.name.is_none() && !p.probing && now >= p.next_probe {
                 p.probing = true;
                 probes.push((key.clone(), address, port));
             }
@@ -472,6 +545,34 @@ fn reconcile(
     }
 }
 
+/// How long to leave a peer before the next /Discover, and the failure count
+/// behind it: unanswered probes back off, anything else starts over.
+fn probe_pause(p: &mut Peer, found: bool, shy: bool, pulsed: bool) -> Duration {
+    if found || shy || pulsed {
+        p.fail_count = 0;
+        return if found {
+            PROBE_PAUSE
+        } else if shy {
+            UNWILLING_PAUSE
+        } else {
+            // Past the 2.5 s Bluetooth-off gap of a re-pulse.
+            REPULSE_PROBE_WAIT
+        };
+    }
+    p.fail_count = p.fail_count.saturating_add(1);
+    let i = (p.fail_count as usize - 1).min(UNREACHABLE_BACKOFF.len() - 1);
+    UNREACHABLE_BACKOFF[i]
+}
+
+/// A fresh Bluetooth pulse wakes every receiver: probe unnamed peers soon again.
+fn forget_failures(inner: &Arc<Mutex<Inner>>) {
+    for p in inner.lock().unwrap().peers.values_mut() {
+        if p.name.is_none() {
+            p.fail_count = 0;
+        }
+    }
+}
+
 async fn probe_peer(
     key: String,
     address: Ipv6Addr,
@@ -485,18 +586,26 @@ async fn probe_peer(
     // iOS sharingd often drops the first /Discover right after a BLE wake and
     // answers a second TLS connection within ~100 ms (patch-engine.py: fast
     // /Discover warmup retry).
+    let gen_of = |inner: &Arc<Mutex<Inner>>| inner.lock().unwrap().addr_gen;
+    let mut addr_gen = gen_of(&inner);
     let mut res = sender::receiver_identity(address, port, scope, tls.clone()).await;
-    if let Err(ProbeError::Unreachable { phase: "http", detail, .. }) = &res {
-        if !*stop_rx.borrow() && detail.contains("remote disconnected") {
+    if let Err(ProbeError::Unreachable { phase, detail, .. }) = &res {
+        let warmup = *phase == "http" && detail.contains("remote disconnected");
+        // The local address rotated under the probe (#440): try once more on the new one.
+        let rotated = gen_of(&inner) != addr_gen || (*phase == "tcp" && is_rotation_error(detail));
+        if !*stop_rx.borrow() && (warmup || rotated) {
+            let wait = if rotated { ROTATION_RETRY } else { DISCOVER_WARMUP_RETRY };
             log::info!(
-                "a receiver at {address} closed warmup /Discover; retrying in {} ms",
-                DISCOVER_WARMUP_RETRY.as_millis()
+                "a receiver at {address} hit {} on /Discover; retrying in {} ms",
+                if rotated { "local address rotation" } else { "warmup drop" },
+                wait.as_millis()
             );
             let mut stop = stop_rx.clone();
             let stopped = tokio::select! {
-                _ = tokio::time::sleep(DISCOVER_WARMUP_RETRY) => false,
+                _ = tokio::time::sleep(wait) => false,
                 _ = stop.wait_for(|s| *s) => true,
             };
+            addr_gen = gen_of(&inner);
             if !stopped {
                 res = sender::receiver_identity(address, port, scope, tls).await;
             }
@@ -531,6 +640,7 @@ async fn probe_peer(
                 }
             };
             if allow && b.repulse() {
+                forget_failures(&inner);
                 pulsed = true;
                 log::info!("Bluetooth beacon re-pulsed (refused)");
             }
@@ -539,18 +649,17 @@ async fn probe_peer(
     let emit = {
         let mut g = inner.lock().unwrap();
         let stopped = *stop_rx.borrow();
+        let g_addr_gen = g.addr_gen;
         if let Some(p) = g.peers.get_mut(&key) {
             p.probing = false;
             p.shy = is_shy;
-            p.next_probe = Instant::now()
-                + if is_shy {
-                    UNWILLING_PAUSE
-                } else if pulsed {
-                    // Past the 2.5 s Bluetooth-off gap of a re-pulse.
-                    REPULSE_PROBE_WAIT
-                } else {
-                    PROBE_PAUSE
-                };
+            if found.is_none() && g_addr_gen != addr_gen {
+                // The address rotated while this probe ran: it proves nothing.
+                p.fail_count = 0;
+                p.next_probe = Instant::now();
+            } else {
+                p.next_probe = Instant::now() + probe_pause(p, found.is_some(), is_shy, pulsed);
+            }
             if let Some((name, model)) = found {
                 if !stopped && p.address == address && p.port == port {
                     p.name = Some(name.clone());
@@ -722,14 +831,52 @@ async fn run_send(
     let retry_deadline = Instant::now() + PRE_ASK_RETRY_WINDOW;
     let mut ask_drops = 0u32;
     let mut followed_once = false;
+    let hard_deadline = Instant::now() + ROTATION_SEND_DEADLINE;
+    let mut rotation_retries = 0u32;
 
     loop {
+        let gen_before = looking.lock().await.addr_gen();
         let res = if let Some(u) = &urls {
             sender::deliver_urls(target.0, target.1, scope, tls.clone(), &sender_name, u, &watch).await
         } else {
             sender::deliver(target.0, target.1, scope, tls.clone(), &sender_name, &files, file_icon.as_deref(), &watch)
                 .await
         };
+
+        // The local address rotated during connect or /Ask (#440): the receiver
+        // is most likely still there, so wait for the new address and retry.
+        let rotated = match &res {
+            Err(DeliverError::Retryable { detail, .. }) => {
+                is_rotation_error(detail) || looking.lock().await.addr_gen() != gen_before
+            }
+            Err(DeliverError::Timeout { was_accepted: false }) => looking.lock().await.addr_gen() != gen_before,
+            _ => false,
+        };
+        if rotated
+            && !watch.was_accepted.load(Ordering::Acquire)
+            && !watch.cancelled.load(Ordering::Acquire)
+            && rotation_retries < 3
+            && Instant::now() < hard_deadline
+        {
+            rotation_retries += 1;
+            let pulsed = {
+                let l = looking.lock().await;
+                let pulsed = l.repulse_beacon(Some("send_rotated"));
+                l.keep_alive(&peer_key, Duration::from_secs(15));
+                pulsed
+            };
+            log::info!("local AWDL address rotated during connect; retrying ({rotation_retries}/3, pulsed={pulsed})");
+            watch.reached.store(false, Ordering::Release);
+            tokio::time::sleep(if pulsed { REPULSE_PROBE_WAIT } else { ROTATION_RETRY }).await;
+            if watch.cancelled.load(Ordering::Acquire) {
+                watch.state("cancelled", None, None, None);
+                break;
+            }
+            if let Some(fresh) = looking.lock().await.peer(&peer_key) {
+                target = fresh;
+            }
+            continue;
+        }
 
         match res {
             Ok(outcome) => {
@@ -888,4 +1035,62 @@ async fn finish_send(
         }
     }
     watches.lock().unwrap().remove(key);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn peer() -> Peer {
+        Peer {
+            address: Ipv6Addr::LOCALHOST,
+            port: 8770,
+            name: None,
+            model: None,
+            probing: false,
+            next_probe: Instant::now(),
+            shy: false,
+            fail_count: 0,
+        }
+    }
+
+    #[test]
+    fn unreachable_backoff_and_resets() {
+        let mut p = peer();
+        let secs: Vec<u64> = (0..5).map(|_| probe_pause(&mut p, false, false, false).as_secs()).collect();
+        assert_eq!(secs, vec![2, 8, 20, 60, 60]);
+        assert_eq!(probe_pause(&mut p, false, false, true), REPULSE_PROBE_WAIT);
+        assert_eq!(p.fail_count, 0);
+        probe_pause(&mut p, false, false, false);
+        assert_eq!(probe_pause(&mut p, false, true, false), UNWILLING_PAUSE);
+        assert_eq!(p.fail_count, 0);
+        probe_pause(&mut p, false, false, false);
+        assert_eq!(probe_pause(&mut p, true, false, false), PROBE_PAUSE);
+        assert_eq!(p.fail_count, 0);
+    }
+
+    #[test]
+    fn repulse_and_rotation_wake_unnamed_peers() {
+        let inner = Arc::new(Mutex::new(Inner::new()));
+        let mut unnamed = peer();
+        unnamed.fail_count = 3;
+        unnamed.next_probe = Instant::now() + Duration::from_secs(60);
+        let mut named = unnamed.clone();
+        named.name = Some("iPhone".into());
+        inner.lock().unwrap().peers.insert("a".into(), unnamed);
+        inner.lock().unwrap().peers.insert("b".into(), named);
+        forget_failures(&inner);
+        assert_eq!(inner.lock().unwrap().peers["a"].fail_count, 0);
+        assert_eq!(inner.lock().unwrap().peers["b"].fail_count, 3);
+    }
+
+    #[test]
+    fn rotation_errors() {
+        assert!(is_rotation_error("tcp:8770 The requested address is not valid in its context. (os error 10049)"));
+        assert!(is_rotation_error("An established connection was aborted (os error 10053)"));
+        assert!(is_rotation_error("Network is unreachable (os error 101)"));
+        assert!(!is_rotation_error("connection refused (os error 10061)"));
+        assert!(!is_rotation_error("timed out"));
+        assert!(!is_rotation_error("os error 1010)"));
+    }
 }

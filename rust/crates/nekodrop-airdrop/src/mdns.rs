@@ -211,6 +211,27 @@ impl Instances {
         any
     }
 
+    /// Forget whatever was learned from or points at this address: after the
+    /// local address rotates, the old one is not a peer either (#440).
+    pub fn drop_address(&mut self, target: Ipv6Addr) {
+        let dead_hosts: HashSet<String> =
+            self.addresses.iter().filter(|(_, a)| **a == target).map(|(h, _)| h.clone()).collect();
+        for h in &dead_hosts {
+            self.addresses.remove(h);
+        }
+        let dead_names: Vec<String> = self
+            .services
+            .iter()
+            .filter(|(_, (host, _, source))| dead_hosts.contains(host) || *source == target)
+            .map(|(n, _)| n.clone())
+            .collect();
+        for n in dead_names {
+            self.names.remove(&n);
+            self.services.remove(&n);
+            self.heard.remove(&n);
+        }
+    }
+
     pub fn questions(&self) -> Vec<(String, u16)> {
         let mut missing: Vec<&String> = self.names.iter().filter(|n| !self.services.contains_key(*n)).collect();
         missing.sort();
@@ -358,7 +379,16 @@ fn group(index: u32) -> SocketAddr {
 }
 
 /// Keeps a Service announced on one interface until the stop signal.
-pub async fn announce(service: Service, index: u32, mut stop: tokio::sync::watch::Receiver<bool>) {
+/// `address` carries the local address when it rotates on the same interface:
+/// the new AAAA goes out at once, with the cache-flush bit, and the port and
+/// instance stay as they are (#440).
+pub async fn announce(
+    mut service: Service,
+    index: u32,
+    mut stop: tokio::sync::watch::Receiver<bool>,
+    address: tokio::sync::watch::Receiver<Ipv6Addr>,
+) {
+    let mut address = Some(address);
     let mut sock = match open_socket(index) {
         Ok(s) => s,
         Err(e) => {
@@ -366,7 +396,7 @@ pub async fn announce(service: Service, index: u32, mut stop: tokio::sync::watch
             return;
         }
     };
-    let announcement = service.response(true);
+    let mut announcement = service.response(true);
     let names = service.names();
     let host = service.host_name.to_lowercase();
     let mut last_announce: Option<Instant> = None;
@@ -395,6 +425,29 @@ pub async fn announce(service: Service, index: u32, mut stop: tokio::sync::watch
         let got = tokio::select! {
             r = tokio::time::timeout(ANNOUNCE_PERIOD, sock.recv_from(&mut buf)) => r,
             _ = stop.changed() => break,
+            r = async {
+                match address.as_mut() {
+                    Some(a) => a.changed().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                let new = address.as_mut().map_or(service.address, |a| *a.borrow_and_update());
+                if r.is_ok() && new != service.address {
+                    log::info!("mdns: announcing the new address {new} (was {})", service.address);
+                    service.address = new;
+                    announcement = service.response(true);
+                    send(&mut sock, &announcement, group(index), index, &mut link).await;
+                    // A second copy, as for any announcement (RFC 6762 8.3).
+                    tokio::time::sleep(Duration::from_millis(150)).await;
+                    send(&mut sock, &announcement, group(index), index, &mut link).await;
+                    last_announce = Some(Instant::now());
+                }
+                if r.is_err() {
+                    // Nobody will tell of another address: keep this one.
+                    address = None;
+                }
+                continue;
+            }
         };
         let (n, from) = match got {
             Err(_) => continue,
@@ -573,6 +626,20 @@ impl Browser {
         })
     }
 
+    /// The local address rotated on this interface: filter the new one out and
+    /// forget the old one.
+    pub fn set_own(&mut self, own: Ipv6Addr, old: Option<Ipv6Addr>) {
+        self.own = Some(own);
+        self.instances.drop_address(own);
+        if let Some(o) = old {
+            self.instances.drop_address(o);
+        }
+    }
+
+    pub fn own(&self) -> Option<Ipv6Addr> {
+        self.own
+    }
+
     /// Ask if it is time to, then wait up to a query period for one packet.
     /// The interface stopped working and has not answered since: what was
     /// heard before is stale.
@@ -621,6 +688,21 @@ impl Browser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drop_address_forgets_own_old_address() {
+        let me: Ipv6Addr = "fe80::1".parse().unwrap();
+        let other: Ipv6Addr = "fe80::2".parse().unwrap();
+        let svc = |inst: &str, host: &str, a| Service::new("_airdrop._tcp.local", inst, host, a, 8770, "flags=1").response(true);
+        let mut i = Instances::new("_airdrop._tcp.local");
+        i.feed(&svc("aaa", "aaa.local", me), me);
+        i.feed(&svc("bbb", "bbb.local", other), other);
+        assert_eq!(i.devices(Duration::from_secs(60)).len(), 2);
+        i.drop_address(me);
+        let left = i.devices(Duration::from_secs(60));
+        assert_eq!(left.len(), 1);
+        assert!(left.contains_key(&other));
+    }
 
     #[test]
     fn link_backoff() {

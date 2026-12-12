@@ -287,6 +287,20 @@ async fn main() {
                     break;
                 }
                 let found = find_link(loopback, &iface);
+                // Same adapter, new address: a hot MAC rotation (#440). Keep the
+                // listener, its port and every connection; announce the new AAAA.
+                if let (Some((idx, addr)), Some((cur_idx, _))) = (found, current) {
+                    if idx == cur_idx && found != current {
+                        looking.lock().await.local_address_changed(addr);
+                        let kept = receiving.lock().await.update_address(idx, addr);
+                        if kept || !receiving.lock().await.active() {
+                            current = found;
+                            if !kept {
+                                next_bind = Instant::now();
+                            }
+                        }
+                    }
+                }
                 if found != current {
                     receiving.lock().await.stop(None).await;
                     let new_scope = found.map(|(idx, _)| idx);

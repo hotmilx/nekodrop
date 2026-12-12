@@ -14,7 +14,8 @@ use tokio::sync::{oneshot, Notify};
 pub const PROTOCOL: u32 = 1;
 pub const PROGRESS_GAP: Duration = Duration::from_millis(100);
 pub const ASK_LONGEST: Duration = Duration::from_secs(300);
-pub const UPLOAD_DUE: Duration = Duration::from_secs(30);
+/// Large media can take iOS well over 30 s to prepare before /Upload (#444).
+pub const UPLOAD_DUE: Duration = Duration::from_secs(120);
 
 /// One JSON event a line on standard output.
 pub struct Events {
@@ -184,6 +185,15 @@ impl Incoming {
         });
     }
 
+    /// The sender went away between /Ask and /Upload: say so now rather than
+    /// after UPLOAD_DUE.
+    pub fn ask_abandoned(&self, acc: &Accepted) {
+        if acc.cancelled.load(Ordering::Acquire) || acc.uploading.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        self.events.say("lost", json!({"id": acc.key, "reason": "connection lost before upload", "peer": acc.addr(), "address": acc.addr()}));
+    }
+
     pub fn upload_started(&self, accepted: Option<Arc<Accepted>>, total: Option<u64>, address: Option<String>) -> Option<Arc<Accepted>> {
         let acc = match accepted {
             None => {
@@ -293,5 +303,70 @@ impl Incoming {
     pub fn failed(&self, acc: &Accepted, reason: &str) {
         self.active.lock().unwrap().remove(&acc.key);
         self.events.say("lost", json!({"id": acc.key, "reason": reason, "peer": acc.addr(), "address": acc.addr()}));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Shared(Arc<Mutex<Vec<u8>>>);
+    impl Write for Shared {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn incoming() -> (Arc<Incoming>, Arc<Mutex<Vec<u8>>>) {
+        let buf = Arc::new(Mutex::new(Vec::new()));
+        let events = Arc::new(Events { out: Mutex::new(Box::new(Shared(buf.clone()))), closed: AtomicBool::new(false) });
+        let settings = Arc::new(Mutex::new(SettingsData {
+            name: "t".into(),
+            model: "m".into(),
+            dest: PathBuf::from("."),
+            ask: false,
+            port: 0,
+            flags: 0,
+            max_receive_percent: 30,
+            interface_index: 0,
+            preserve_timestamps: true,
+            original_media: false,
+        }));
+        (Incoming::new(events, settings), buf)
+    }
+
+    fn lost_reasons(buf: &Arc<Mutex<Vec<u8>>>) -> Vec<String> {
+        String::from_utf8_lossy(&buf.lock().unwrap())
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .filter(|v| v["event"] == "lost")
+            .map(|v| v["reason"].as_str().unwrap_or_default().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn upload_grace_is_two_minutes() {
+        assert_eq!(UPLOAD_DUE, Duration::from_secs(120));
+    }
+
+    #[test]
+    fn abandoned_ask_is_lost_once_and_not_after_upload() {
+        let (inc, buf) = incoming();
+        let (acc, _) = inc.open(Value::Null, Value::Null, &[], &[], false, false, String::new(), None);
+        inc.ask_abandoned(&acc);
+        inc.ask_abandoned(&acc);
+        assert_eq!(lost_reasons(&buf), vec!["connection lost before upload".to_string()]);
+        // The overdue timer finds it handled.
+        assert!(acc.uploading.load(Ordering::Acquire));
+
+        let (inc, buf) = incoming();
+        let (acc, _) = inc.open(Value::Null, Value::Null, &[], &[], false, false, String::new(), None);
+        assert!(inc.upload_started(Some(acc.clone()), None, None).is_some());
+        inc.ask_abandoned(&acc);
+        assert!(lost_reasons(&buf).is_empty());
     }
 }

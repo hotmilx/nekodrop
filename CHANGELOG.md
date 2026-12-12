@@ -6,6 +6,24 @@
 
 ---
 
+## v3.0.1 (Preview / 预览版)
+
+> 应用内更新会推送这个版本。从 v2.9.8 或 v3.0.0-alpha 直接升级，设置、接收目录和 AirDrop 身份都会保留。 / The in-app updater offers this build. It upgrades v2.9.8 and v3.0.0-alpha in place and keeps settings, the receive folder and the AirDrop identity.
+
+- **原生 Rust AirDrop 引擎转为预览版**：v3.0.0-alpha 的新引擎（传输提速约 30%）随应用内更新推送给预览通道。 / **The native Rust AirDrop engine moves to Preview**: the v3.0.0-alpha engine (about 30% faster transfers) now reaches the preview channel through the in-app updater.
+- **「保持原格式」时，iPhone 直接发 HEIC 和 HEVC 原片**（[#444](https://github.com/zheznanohana/nekodrop/pull/444)）。接收端改为声明 Apple 的媒体能力 v3，iOS 不再先把照片转成 JPEG、视频转成 H.264。大视频准备时间放宽到 120 秒；对方在开始上传前断开时，界面立刻显示失败，不用等满两分钟。 / **With "keep original format", iPhones send HEIC and HEVC as they are** (#444): the receiver advertises Apple's media capabilities v3, so iOS no longer converts photos to JPEG and videos to H.264 first. Large videos get 120 s to prepare, and a sender that leaves before uploading shows as failed at once.
+- **接收时暂停后台搜索，连不上的设备逐步放慢探测**（[#446](https://github.com/zheznanohana/nekodrop/pull/446)）。接收文件期间不再发 /Discover 抢占 AWDL 信道；对没有应答的设备按 2、8、20、60 秒退避，对方换地址或端口、蓝牙重新唤醒后立即恢复。awdld 在接收突发时也会公平地回 ACK。 / **Background discovery pauses while receiving, and silent peers are probed less often** (#446): no /Discover competes with an upload for the AWDL channel, unanswered peers back off at 2, 8, 20 and 60 s, and a new address or port or a Bluetooth wake resets that. awdld also keeps ACKs fair during receive bursts.
+- **修复 iOS 26/27 的 Apple N1 单播黑洞**（[#440](https://github.com/zheznanohana/nekodrop/pull/440)，[#231](https://github.com/zheznanohana/nekodrop/issues/231)）。awdld 能察觉并自行恢复；网卡在同一个接口上换 MAC 时，AirDrop 原地换用新地址并重新广播，接收端口和进行中的连接都保留，正在进行的搜索和发送会在新地址上重试。 / **Fixed the Apple N1 unicast black hole on iOS 26/27** (#440, #231): awdld detects and recovers from it, and when the adapter rotates its MAC on the same interface, AirDrop switches to the new address in place, re-announces it, keeps the receive port and open connections, and retries discovery and sends on the new address.
+- **MediaTek 多设备 AWDL**（[#445](https://github.com/zheznanohana/nekodrop/pull/445)）：mtkradio 按设备分别记录序号和块确认状态，ADDBA 应答受控，接收卡住时自适应恢复。 / **MediaTek multi-peer AWDL** (#445): mtkradio keeps sequence and block-ack state per peer, gates ADDBA responses and recovers adaptively from receive stalls.
+- **Intel BE200 缓冲式宏 TDMA**（[#439](https://github.com/zheznanohana/nekodrop/pull/439)）：跨信道 AirDrop 最高 25.8 MB/s，Wi-Fi 不掉线；修复 `_staq` / ADDBA 卡住。 / **Intel BE200 buffered macro-TDMA** (#439): up to 25.8 MB/s cross-channel AirDrop without dropping Wi-Fi, and fixes for `_staq` / ADDBA stalls.
+
+**贡献者 / Contributors**
+
+- [@eitelkeit0708](https://github.com/eitelkeit0708)：#440、#444、#445、#446。
+- [@Anira-Dev](https://github.com/Anira-Dev)：#439。
+- [@zheznanohana](https://github.com/zheznanohana)：合并到重构后的分支，并把引擎部分移植到 Rust AirDrop 引擎。 / Merged them onto the refactored branch and ported the engine changes to the Rust AirDrop engine.
+- [@Futaoj](https://github.com/Futaoj)：v3 的后端重构（见 v3.0.0-alpha）。 / The v3 backend refactor (see v3.0.0-alpha).
+
 ## v3.0.0-alpha (Alpha / 测试版)
 
 > **特殊测试版**：应用内更新不会推送这个版本，需要手动下载安装。直接覆盖安装 v2.9.8 即可升级，设置、接收目录和 AirDrop 身份（iPhone 上看到的还是同一台电脑）都会保留。 / **Special test build**: the in-app updater does not offer it; download and install it by hand. Installing over v2.9.8 upgrades in place and keeps settings, the receive folder and the AirDrop identity, so iPhones still see the same PC.
