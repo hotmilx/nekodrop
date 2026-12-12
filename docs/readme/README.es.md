@@ -28,7 +28,7 @@
 </p>
 
 <p align="center">
-  <a href="https://trendshift.io/repositories/374013" target="_blank"><img src="https://trendshift.io/api/badge/trendshift/repositories/374013/daily?language=C%2B%2B" alt="zheznanohana/nekodrop | Trendshift #4 C++ Repository of the Day" width="250" height="55"></a>
+  <a href="https://trendshift.io/repositories/374013" target="_blank"><img src="https://trendshift.io/api/badge/repositories/374013" alt="zheznanohana/nekodrop | Trendshift #1 Repository of the Day" width="250" height="55"></a>
 </p>
 
 > [!CAUTION]
@@ -44,7 +44,7 @@
 
 | Ecosistema / Protocolo | Dispositivos compatibles | ¿Sin app en el móvil? | Notas |
 |---|---|---|---|
-| **Apple AirDrop** (AWDL nativo) | iPhone · iPad · Mac | ✅ Nativo | Aparece directamente en la hoja AirDrop de Apple; **53 MB/s** en ambos sentidos; admite **Solo contactos** (inicio con Apple ID o importación de certificado Mac) e iOS / iPadOS 26.x |
+| **Apple AirDrop** (AWDL nativo) | iPhone · iPad · Mac | ✅ Nativo | Aparece directamente en la hoja AirDrop de Apple; hasta **74,6 MB/s**; admite **Solo contactos** (inicio con Apple ID o importación de certificado Mac) e iOS / iPadOS 26.x |
 | **Android Mutual Transmission Alliance** (MTA v2, experimental) | Probado: OPPO · OnePlus · realme; vivo · Honor sin probar | ✅ Nativo | Descubrimiento por radar BLE y transferencias rápidas bidireccionales en la misma LAN Wi-Fi, con escáner BLE de diagnóstico anonimizado (opcional) |
 | **Xiaomi Share** (HyperOS / MIUI, experimental) | Xiaomi, Redmi, HyperOS / MIUI | ✅ Integrado | Inicia sesión una sola vez en tu cuenta Xiaomi mediante QR en NekoDrop. Después, Lyra / mDNS nativo permite enviar y recibir entre PC y móvil en la misma LAN sin QR por transferencia, ADB ni Xiaomi PC Manager. Probado en hardware: PC → móvil con Xiaomi 12S Ultra y 17 Pro Max; móvil → PC con Xiaomi 12S Ultra y 17 Pro Max. La recepción por QR se mantiene como alternativa para dispositivos antiguos |
 | **Google Quick Share** (experimental) | Pixel · Samsung · otros Android con Quick Share integrado | ✅ Nativo | Bidireccional en la misma LAN; verifica el código en ambos dispositivos antes de aceptar. Configura el móvil en Todos; aún sin Wi-Fi Direct ni modo contactos (opcional; reporta tu modelo en [#128](../../../../issues/128)) |
@@ -54,9 +54,9 @@
 
 ## Características principales
 
-- **53 MB/s en ambos sentidos:** 846 MB transferidos en ~16 s con 0 pérdidas en Intel AX201, envíos consecutivos estables y sin interferencia BLE que desconecte el Wi-Fi de un iPhone desbloqueado ([pruebas](#velocidad)).
+- **Hasta 74,6 MB/s:** el motor AirDrop nativo en Rust de la v3 movió el mismo archivo de 846 MB a 74,6 MB/s, un 30 % más rápido que el motor anterior; en Intel AX201, 53 MB/s en ambos sentidos y 846 MB transferidos en ~16 s con 0 pérdidas en Intel AX201, envíos consecutivos estables y sin interferencia BLE que desconecte el Wi-Fi de un iPhone desbloqueado ([pruebas](#velocidad)).
 - **Mantén el Wi-Fi conectado durante AirDrop:** Intel y MediaTek (MT7902 / MT7925 / MT7922) admiten **modo simultáneo** (Wi-Fi + AirDrop en una sola tarjeta); conserva tu MAC original de Windows (reservas DHCP y filtros MAC intactos) y devuelve limpiamente la tarjeta a Windows ante cifrados no compatibles (como WPA/TKIP mixto).
-- **100 % modo usuario, cero controladores de kernel:** Impulsado por un proxy de registros UMDF y 4 backends de radio en espacio de usuario (Intel / MediaTek / Realtek). **Sin desactivar Secure Boot ni modo de firma de pruebas**, con restauración en un clic al Wi-Fi original de Windows.
+- **100 % modo usuario, cero controladores de kernel:** Impulsado por un proxy de registros UMDF y 5 backends de radio en espacio de usuario (Intel / MediaTek / Realtek). **Sin desactivar Secure Boot ni modo de firma de pruebas**, con restauración en un clic al Wi-Fi original de Windows.
 - **Experiencia nativa en Windows:** Vista radar estilo AirDrop, menú contextual de primer nivel en Windows 11 (**Enviar con nekodrop**), ventana flotante en el borde de la pantalla (arrastra archivos, enlaces o imágenes web a uno o varios dispositivos), Ctrl+V para pegar archivos / capturas / texto, dispositivos predeterminados, panel Compartir de Windows, vista previa en notificaciones con copia en un clic, avisos claros para archivos no compatibles ([tipos compatibles](../FILE-TYPES.md)) y limpieza en un clic.
 - **Interruptores experimentales de alto rendimiento (desactivados por defecto):** El modo simultáneo Intel ofrece **Wi-Fi 6 (HE)** y **aceleración de plano de datos** (reordenación STA RX Block Ack de 64 ranuras + doble escritura TAP asíncrona, 156–200 Mbps en descargas multiconexión).
 - **Instalar y olvidar:** Instalador único, actualizador automático integrado (canales Stable / Preview, espejos de GitHub opcionales y verificación SHA-256), recuperación automática del servicio y funciones experimentales desactivadas por defecto.
@@ -64,6 +64,8 @@
 > Consulta la **[Arquitectura](../ARCHITECTURE.md)** y **[Cómo funciona](../HOW-IT-WORKS.md)** para ver cómo colaboran el cliente, los módulos y la tienda de plugins, los seis motores de protocolo, el puente por reglas, las interfaces virtuales y los cinco programas de radio en modo usuario.
 
 ## Velocidad
+
+**Motor AirDrop nativo de la v3** (`v3.0.0+`): el mismo archivo de 846 MB al mismo iPhone pasó de 57,3 MB/s con el motor anterior a **74,6 MB/s**, un 30 % más rápido (otra prueba: 68,8 MB/s).
 
 Medido en Intel AX201, Windows 11, `v2.2.9+` en modo de alto rendimiento (HE80 + MTU 1500):
 
@@ -96,7 +98,7 @@ Usa la tarjeta PCIe / CNVi integrada en tu portátil o PC — sin adaptador USB 
 | **Intel** | `iwxradio` | Variante poco común AX201 SoF/HR2 ([notas](../AX201-SOF.md), `7AF0` + `SUBSYS_00748086`) | Wi-Fi simultáneo / Bajo demanda | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>20 MHz automático en el canal 149</sub> |
 | **Intel** | `iwxradio` | AX211 (Meteor Lake CNVi, `8086:7E40`, Ma) | Wi-Fi simultáneo / Bajo demanda | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>Prueba en una unidad, lento fuera de ch 149</sub> |
 | **Intel** | `iwxradio` | BE201 (Wi-Fi 7, CNVi, `8086:A840`) | Simultáneo (exp.) / Bajo demanda | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>RX simultáneo se bloquea, reinicio de FW</sub> |
-| **Intel** | `iwxradio` | BE200 (Wi-Fi 7, MLD, `8086:272B`) | Bajo demanda (simultáneo desactivado) | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>Bidireccional; se corta al recibir archivos grandes</sub> |
+| **Intel** | `iwxradio` | BE200 (Wi-Fi 7, MLD, `8086:272B`) | Simultáneo (experimental) / Bajo demanda | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>Recepción simultánea entre canales de hasta 25,8 MB/s sin cortar el Wi-Fi; envío ~2,5 MB/s</sub> |
 | **MediaTek / AMD** | `mtradio` | MT7925 / AMD RZ717 | Wi-Fi simultáneo 5 GHz / Bajo demanda | <img src="../badges/tier-diamond.png" alt="Diamond" height="24"> |
 | **MediaTek / AMD** | `mtradio` | MT7902 | Wi-Fi simultáneo 5 GHz / Bajo demanda | <img src="../badges/tier-platinum.png" alt="Platinum" height="24"> |
 | **MediaTek / AMD** | `mtradio` | MT7927 / AMD RZ738 (`14C3:7927` / `6639` / `0738`, Wi-Fi 7) | Bajo demanda | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>Experimental, probado en una tarjeta</sub> |

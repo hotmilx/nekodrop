@@ -28,7 +28,7 @@
 </p>
 
 <p align="center">
-  <a href="https://trendshift.io/repositories/374013" target="_blank"><img src="https://trendshift.io/api/badge/trendshift/repositories/374013/daily?language=C%2B%2B" alt="zheznanohana/nekodrop | Trendshift #4 C++ Repository of the Day" width="250" height="55"></a>
+  <a href="https://trendshift.io/repositories/374013" target="_blank"><img src="https://trendshift.io/api/badge/repositories/374013" alt="zheznanohana/nekodrop | Trendshift #1 Repository of the Day" width="250" height="55"></a>
 </p>
 
 > [!CAUTION]
@@ -44,7 +44,7 @@
 
 | 生態 / 協定 | 對端裝置 | 是否免裝 App | 說明 |
 |---|---|---|---|
-| **Apple AirDrop**（原生 AWDL） | iPhone · iPad · Mac | ✅ 原生免裝 | 直接出現在蘋果 AirDrop 清單，實測雙向 **53 MB/s**；支援「只限聯絡人」（Apple ID / 匯入 Mac 憑證）與 iOS / iPadOS 26.x |
+| **Apple AirDrop**（原生 AWDL） | iPhone · iPad · Mac | ✅ 原生免裝 | 直接出現在蘋果 AirDrop 清單，實測最高 **74.6 MB/s**；支援「只限聯絡人」（Apple ID / 匯入 Mac 憑證）與 iOS / iPadOS 26.x |
 | **安卓互傳聯盟**（MTA v2，實驗性） | 已實測：OPPO · OnePlus · realme；vivo · 榮耀待實測 | ✅ 原生免裝 | 同區域網路 Wi-Fi 下 BLE 雷達自動探索、雙向高速收發，內建隱私去識別化 BLE 診斷掃描器（預設關閉，可在設定開啟） |
 | **小米互傳**（澎湃 OS / MIUI，實驗性） | 小米、Redmi、澎湃 OS / MIUI | ✅ 手機內建，免裝 App | 首次在 NekoDrop 掃碼登入小米帳號一次；之後同一區域網路內透過原生 Lyra / mDNS 雙向傳送電腦 ↔ 手機，無需每次掃碼、ADB 或小米電腦管家。實機驗證：電腦 → 手機為 Xiaomi 12S Ultra、17 Pro Max；手機 → 電腦為 Xiaomi 12S Ultra、17 Pro Max。舊裝置仍可使用掃碼接收作為備用方式 |
 | **Google Quick Share**（實驗性） | Pixel · 三星 · 其他內建快速分享的 Android | ✅ 原生免裝 | 同區域網路雙向收發，接收前核對兩端驗證碼；手機端接收範圍需設為「所有人」，暫不支援 Wi-Fi Direct 與聯絡人模式（預設關閉，歡迎在 [#128](../../../../issues/128) 回報機型） |
@@ -54,9 +54,9 @@
 
 ## 核心亮點
 
-- **雙向 53 MB/s 極速直連**：Intel AX201 實測 846 MB 檔案約 16 秒傳完、0 遺失封包，連傳穩定不斷線，且不干擾亮螢幕 iPhone 的正常 Wi-Fi（[實測數據](#速度)）。
+- **最高 74.6 MB/s 極速直連**：v3 原生 Rust AirDrop 引擎同一個 846 MB 檔案實測 74.6 MB/s，比舊引擎快約 30%；Intel AX201 雙向 53 MB/s， 846 MB 檔案約 16 秒傳完、0 遺失封包，連傳穩定不斷線，且不干擾亮螢幕 iPhone 的正常 Wi-Fi（[實測數據](#速度)）。
 - **單卡同時上網 + AirDrop**：Intel 與 MediaTek（MT7902 / MT7925 / MT7922）支援**並發模式**，一張網卡同時連 Wi-Fi 上網與收發 AirDrop；預設沿用原網卡 MAC 位址（路由器 DHCP 固定 IP、MAC 過濾照常生效），遇到 WPA/TKIP 混合加密等舊路由器時自動說明原因並安全交還 Windows Wi-Fi。
-- **純使用者態、零核心驅動門檻**：基於 UMDF 暫存器代理驅動與 4 套獨立使用者態無線電後端（Intel / MediaTek / Realtek），**無需關閉 Secure Boot、無需開啟 Windows 測試模式**，出問題一鍵回退到 Windows 原廠 Wi-Fi。
+- **純使用者態、零核心驅動門檻**：基於 UMDF 暫存器代理驅動與 5 套獨立使用者態無線電後端（Intel / MediaTek / Realtek），**無需關閉 Secure Boot、無需開啟 Windows 測試模式**，出問題一鍵回退到 Windows 原廠 Wi-Fi。
 - **像原生系統一樣順手**：AirDrop 風格雷達檢視、檔案總管一級右鍵 **用 nekodrop 傳送**、拖曳檔案、網頁連結或網頁圖片到螢幕邊緣懸浮視窗傳給一台或多台裝置、Ctrl+V 貼上檔案 / 截圖 / 文字傳送、預設傳送裝置、Windows 分享面板、系統通知預覽與一鍵複製剪貼簿、不可傳送檔案類型/資料夾清晰引導卡片（[支援的檔案類型](../FILE-TYPES.zh-CN.md)）、一鍵清空待傳送清單。
 - **實驗性高階效能開關（預設關閉）**：Intel 並發模式可選開啟 **Wi-Fi 6 (HE) 上網** 與 **資料面加速**（64 槽位 STA RX Block Ack 重排 + 雙執行緒非同步 TAP 寫入器，多執行緒下行實測 156–200 Mbps）。
 - **裝上就不用管**：單一安裝檔、內建自動更新（穩定版 / 預覽版通道可選，GitHub 下載過慢時可走鏡像，安裝前驗證 SHA-256）、服務異常自動恢復，高風險實驗特性全部預設關閉。
@@ -64,6 +64,8 @@
 > 想了解用戶端、模組與外掛商店、六種協定引擎、跨生態中繼、虛擬網卡與 5 個使用者態無線電程式的協作方式，請見 **[全景架構圖](../ARCHITECTURE.zh-CN.md)** 與 [運作原理](../HOW-IT-WORKS.zh-CN.md)。
 
 ## 速度
+
+**v3 原生 AirDrop 引擎**（`v3.0.0+`）：同一個 846 MB 檔案、同一台 iPhone，舊引擎 57.3 MB/s，v3 **74.6 MB/s**，約快 30%（另一次 68.8 MB/s）。
 
 Intel AX201、Windows 11、`v2.2.9+`，開啟高吞吐模式（HE80 + MTU 1500）實測：
 
@@ -96,7 +98,7 @@ Intel AX211（`v2.4.1+`，AX210 家族 A-MPDU 聚合修復後）電腦 → iPhon
 | **Intel** | `iwxradio` | AX201 少見 SoF/HR2 變體（[說明](../AX201-SOF.md)，`7AF0` + `SUBSYS_00748086`） | 同時連 Wi-Fi / 按需 | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>149 頻道自動使用 20 MHz</sub> |
 | **Intel** | `iwxradio` | AX211（Meteor Lake CNVi，`8086:7E40`，Ma） | 同時連 Wi-Fi / 按需 | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>單機已測，異頻道降速</sub> |
 | **Intel** | `iwxradio` | BE201（Wi-Fi 7，CNVi，`8086:A840`） | 同時連線（實驗性）/ 按需 | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>並發大檔卡住、重連重啟韌體</sub> |
-| **Intel** | `iwxradio` | BE200（Wi-Fi 7，MLD，`8086:272B`） | 按需（暫不支援同時連 Wi-Fi） | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>雙向已跑通，接收大檔案會中斷</sub> |
+| **Intel** | `iwxradio` | BE200（Wi-Fi 7，MLD，`8086:272B`） | 同時連 Wi-Fi（實驗性）/ 按需 | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>跨頻道並發接收峰值 25.8 MB/s，Wi-Fi 不斷線；傳送約 2.5 MB/s</sub> |
 | **MediaTek / AMD** | `mtradio` | MT7925 / AMD RZ717 | 5 GHz 同時連 Wi-Fi / 按需 | <img src="../badges/tier-diamond.png" alt="Diamond" height="24"> |
 | **MediaTek / AMD** | `mtradio` | MT7902 | 5 GHz 同時連 Wi-Fi / 按需 | <img src="../badges/tier-platinum.png" alt="Platinum" height="24"> |
 | **MediaTek / AMD** | `mtradio` | MT7927 / AMD RZ738（`14C3:7927` / `6639` / `0738`，Wi-Fi 7） | 按需接管 | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>實驗性，單卡實測</sub> |
